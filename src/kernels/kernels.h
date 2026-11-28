@@ -28,6 +28,9 @@ const ProgramBinaries& getAplusB();
 
 const ProgramBinaries& getRTBruteForce();
 const ProgramBinaries& getRTWithLBVH();
+
+const ProgramBinaries& getLBVHDataPreparation();
+const ProgramBinaries& getLBVHBuild();
 }
 
 namespace avk2 {
