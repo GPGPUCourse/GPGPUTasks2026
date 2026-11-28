@@ -11,6 +11,26 @@ float sdPlane(vec3 p)
     return p.y;
 }
 
+float sdEgg(vec3 p, float he, float ra, float rb, float bu)
+{
+    float r = 0.5 * (he + ra + rb) / bu;
+    float da = r - ra;
+    float db = r - rb;
+    float y = (db*db - da*da - he*he) / (2.0 * he);
+    float x = sqrt(da*da - y*y);
+
+    vec2 q = vec2(length(p.xz), p.y);
+
+    float k = q.y*x - q.x*y;
+    if (k > 0.0 && k < he * (q.x + x))
+        return length(q + vec2(x, y)) - r;
+
+    return min(length(q) - ra,
+               length(q - vec2(0.0, he)) - rb);
+}
+
+
+
 // косинус который пропускает некоторые периоды, удобно чтобы махать ручкой не все время
 float lazycos(float angle)
 {
@@ -24,40 +44,122 @@ float lazycos(float angle)
     return 1.0;
 }
 
+
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
 vec4 sdBody(vec3 p)
 {
     float d = 1e10;
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
 
-    // return distance and color
+    d = sdEgg(p - vec3(0.0, 0.35, -0.7), 0.3, 0.35, 0.25, 0.5);
+
     return vec4(d, vec3(0.0, 1.0, 0.0));
 }
 
 vec4 sdEye(vec3 p)
 {
+    float d = 1e10;
+    float d2 = 1e10;
+    float d3 = 1e10;
+    d = sdSphere(p - vec3(0.0, 0.65, -0.48), 0.15);
+    d2 = sdSphere(p - vec3(0.0, 0.65, -0.3), 0.05);
+    d3 = sdSphere(p - vec3(0.0, 0.65, -0.37), 0.08);
+    if (d3 < d2 && d3 < d) {
+    return vec4(d3, vec3(0.0, 0.0, 1.0));
+    } else
+    if (d2 < d) {
+            return vec4(d2, vec3(0.0, 0.0, 0.0));
 
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+    } else {
+       return vec4(d, vec3(1.0, 1.0, 1.0));
 
-    return res;
+    }
+
 }
+
+vec4 leftLeg( vec3 p)
+{
+    vec3 a = vec3(-0.15, 0.02, -0.55);
+    vec3 b = vec3(-0.15, 0.3, -0.55);
+    float r = 0.08;
+
+  vec3 pa = p - a, ba = b - a;
+  float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+  return vec4(length( pa - ba*h ) - r, vec3(0.0, 1.0, 0.0));
+}
+
+vec4 rightLeg( vec3 p)
+{
+    vec3 a = vec3(0.15, 0.02, -0.55);
+    vec3 b = vec3(0.15, 0.3, -0.55);
+    float r = 0.08;
+
+  vec3 pa = p - a, ba = b - a;
+  float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+  return vec4(length( pa - ba*h ) - r, vec3(0.0, 1.0, 0.0));
+}
+
+vec4 rightArm( vec3 p)
+{
+    vec3 b = vec3(0.25, 0.5, -0.55);
+    float r = 0.08;
+
+    // y from 0.3 to 0.7
+    float rad = 0.2;
+    float y = 0.5 + rad * cos(iTime * 5.0);
+    float z = -0.55 + sqrt(rad * rad - (y - 0.5) * (y - 0.5));
+    
+    vec3 a = vec3(0.4, y, z);
+
+  vec3 pa = p - a, ba = b - a;
+  float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+  return vec4(length( pa - ba*h ) - r, vec3(0.0, 1.0, 0.0));
+}
+
+
+vec4 leftArm( vec3 p)
+{
+    vec3 a = vec3(-0.4, 0.3, -0.55);
+    vec3 b = vec3(-0.25, 0.5, -0.55);
+    float r = 0.08;
+
+  vec3 pa = p - a, ba = b - a;
+  float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+  return vec4(length( pa - ba*h ) - r, vec3(0.0, 1.0, 0.0));
+}
+
+
 
 vec4 sdMonster(vec3 p)
 {
     // при рисовании сложного объекта из нескольких SDF, удобно на верхнем уровне
     // модифицировать p, чтобы двигать объект как целое
-    p -= vec3(0.0, 0.08, 0.0);
+    p -= vec3(0.0, 0.1 , 0.0);
 
     vec4 res = sdBody(p);
 
     vec4 eye = sdEye(p);
+    vec4 leftleg = leftLeg(p);
+        vec4 rightleg = rightLeg(p);
+        vec4 rightArm = rightArm(p);
+        vec4 leftArm = leftArm(p);
+
     if (eye.x < res.x) {
         res = eye;
     }
-
+    if (leftleg.x < res.x) {
+        res = leftleg;
+    }
+    if (rightleg.x < res.x) {
+        res = rightleg;
+    }
+    if (rightArm.x < res.x) {
+        res = rightArm;
+    }
+        if (leftArm.x < res.x) {
+        res = leftArm;
+    }
     return res;
 }
 
