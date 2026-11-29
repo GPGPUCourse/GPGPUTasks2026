@@ -24,14 +24,76 @@ float lazycos(float angle)
     return 1.0;
 }
 
+float sdCone( vec3 p, vec2 c, float h )
+{
+    vec2 q = h*vec2(c.x/c.y,-1.0);
+    vec2 w = vec2( length(p.xz), p.y );
+    vec2 a = w - q*clamp( dot(w,q)/dot(q,q), 0.0, 1.0 );
+    vec2 b = w - q*vec2( clamp( w.x/q.x, 0.0, 1.0 ), 1.0 );
+    float k = sign( q.y );
+    float d = min(dot( a, a ),dot(b, b));
+    float s = max( k*(w.x*q.y-w.y*q.x),k*(w.y-q.y)  );
+    return sqrt(d)*sign(s);
+}
+
+float sdVerticalCapsule( vec3 p, float h, float r )
+{
+    p.y -= clamp( p.y, 0.0, h );
+    return length( p ) - r;
+}
+
+float sdCapsule( vec3 p, vec3 a, vec3 b, float r )
+{
+    vec3 pa = p - a, ba = b - a;
+    float h = clamp( dot(pa,ba)/dot(ba,ba), 0.0, 1.0 );
+    return length( pa - ba*h ) - r;
+}
+
+float smin( float a, float b, float k )
+{
+    float r = exp2(-a/k) + exp2(-b/k);
+    return -k*log2(r);
+}
+
+vec4 sdHat(vec3 p)
+{
+    float a = 0.2;
+    float b = 0.3;
+    float cx = cos(a), sx = sin(a);
+    float cz = cos(b), sz = sin(b);
+
+    vec3 q = vec3(p.x, cx*p.y - sx*p.z, sx*p.y + cx*p.z);
+    q = vec3(cz*q.x - sz*q.y, sz*q.x + cz*q.y, q.z) - vec3(-0.2, 1.25, -0.5);
+
+    float d = sdCone(q, vec2(0.1, 0.3), 0.25);
+
+    float stripes = step(0.5, fract(q.y * 20.0 + 0.5));
+    vec3 color = mix(vec3(0.85,0.1,0.1), vec3(0.95), stripes);
+
+    return vec4(d, color);
+}
+
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
+    float k = 0.075;
+    float d_up = sdSphere((p - vec3(0.0, 0.7, -0.7)), 0.25);
+    float d_down = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
+    float d = smin(d_up, d_down, k);
+    
+    float d_left_leg = sdVerticalCapsule(p - vec3(0.15, 0.005, -0.7), 0.1, 0.095);
+    float d_right_leg = sdVerticalCapsule(p - vec3(-0.15, 0.005, -0.7), 0.1, 0.095);
+    
+    d = smin(d, d_left_leg, k / 4.0);
+    d = smin(d, d_right_leg, k / 4.0);
+    
+    float d_left_hand = sdCapsule(p - vec3(0.45, 0.1, 0.0), vec3(0.0, 0.2, -0.7), vec3(-0.15, 0.4, -0.7), 0.075);
+    float alpha = (lazycos(iTime * 25.0) + 1.0) / 2.0;
+    float d_right_hand = sdCapsule(p - vec3(-0.45, 0.1, 0.0), alpha * vec3(0.0, 0.2, -0.7) + (1.0 - alpha) * vec3(0.0, 0.6, -0.7), vec3(0.15, 0.4, -0.7), 0.075);
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
+    d = smin(d, d_left_hand, k / 8.0);
+    d = smin(d, d_right_hand, k / 8.0);
 
     // return distance and color
     return vec4(d, vec3(0.0, 1.0, 0.0));
@@ -39,10 +101,32 @@ vec4 sdBody(vec3 p)
 
 vec4 sdEye(vec3 p)
 {
-
+    vec3 eyeCenter = vec3(0.0, 0.65, -0.5);
     vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+    float d = sdSphere((p - eyeCenter), 0.22);
+    vec3 dir = normalize(p - eyeCenter);
 
-    return res;
+    float u = atan(dir.y, dir.x);
+    float v = acos(clamp(dir.z, -1.0, 1.0));
+
+    float irisRadius  = 0.45;
+    float pupilRadius = 0.18;
+
+    vec3 irisColor   = vec3(0.0, 0.88, .9);
+    vec3 pupilColor  = vec3(0.0, 0.0, 0.0);
+
+    float fibers = 0.85 + 0.15 * sin(u * 40.0 + sin(u * 9.0) * 2.0);
+    float limb = smoothstep(irisRadius, irisRadius * 0.6, v);
+    irisColor *= fibers * (0.7 + 0.4 * limb);
+
+    float irisMask  = 1.0 - smoothstep(irisRadius - 0.01, irisRadius + 0.01, v);
+    float pupilMask = 1.0 - smoothstep(pupilRadius - 0.01, pupilRadius + 0.01, v);
+
+    vec3 color = vec3(1.0, 1.0, 1.0);
+    color = mix(color, irisColor,  irisMask);
+    color = mix(color, pupilColor, pupilMask);
+
+    return vec4(d, color);
 }
 
 vec4 sdMonster(vec3 p)
@@ -51,14 +135,24 @@ vec4 sdMonster(vec3 p)
     // модифицировать p, чтобы двигать объект как целое
     p -= vec3(0.0, 0.08, 0.0);
 
-    vec4 res = sdBody(p);
+    vec4 body = sdBody(p);
+    vec4 eye  = sdEye(p);
+    vec4 hat = sdHat(p);
 
-    vec4 eye = sdEye(p);
-    if (eye.x < res.x) {
-        res = eye;
+    float k = 0.007;
+    float d = smin(body.x, eye.x, k);
+
+    float h = clamp(0.5 + 0.5 * (eye.x - body.x) / k, 0.0, 1.0);
+    vec4 mat = mix(eye, body, h);
+    
+    if (hat.x < d)
+    {
+        mat = hat;
     }
 
-    return res;
+    d = min(d, hat.x);
+
+    return vec4(d, mat.yzw);
 }
 
 
