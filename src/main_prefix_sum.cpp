@@ -80,8 +80,7 @@ void run(int argc, char** argv)
         timer t;
 
         if (context.type() == gpu::Context::TypeCUDA) {
-            // cuda::fill_buffer_with_zeros(gpu::WorkSize(GROUP_SIZE, n), prefix_sum_accum_gpu, n);
-            prefix_sum_accum_gpu.fill(0);
+            cuda::fill_buffer_with_zeros(gpu::WorkSize(GROUP_SIZE, n), prefix_sum_accum_gpu, n);
             cuda::prefix_sum_compute(gpu::WorkSize(GROUP_SIZE, n / 2), input_gpu, buffer_sum_gpu, block_additives_gpu, prefix_sum_accum_gpu, n);
         } else {
             rassert(false, 4531412341, context.type());
