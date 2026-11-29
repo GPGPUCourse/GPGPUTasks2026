@@ -1,3 +1,6 @@
+const float EPS = 0.00055;
+const float FAR = 80.0;
+const vec3 SKIN = vec3(0.33, 0.86, 0.09);
 
 // sphere with center in (0, 0, 0)
 float sdSphere(vec3 p, float r)
@@ -24,32 +27,54 @@ float lazycos(float angle)
     return 1.0;
 }
 
-// возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
-// способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
-vec4 sdBody(vec3 p)
-{
-    float d = 1e10;
-
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
-
-    // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
+    vec3 ab = b - a;
+    float t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+    return length(p - a - t * ab) - r;
 }
 
-vec4 sdEye(vec3 p)
-{
+float smoothUnion(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - 0.25 * k * h * h;
+}
 
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+vec4 sdBody(vec3 p) {
+    float body = sdSphere((p - vec3(0.0, 0.46, 0.0)) / vec3(1.0, 1.04, 0.90), 0.355) * 0.90;
 
-    return res;
+    vec3 q = vec3(abs(p.x), p.yz);
+    float leg = sdCapsule(q, vec3(0.14, 0.19, 0.0), vec3(0.16, 0.071, 0.006), 0.047);
+    float foot = sdCapsule(q, vec3(0.16, 0.051, 0.005), vec3(0.172, 0.047, 0.082), 0.047);
+    body = smoothUnion(body, smoothUnion(leg, foot, 0.024), 0.038);
+
+    float wave = p.x > 0.0 ? 0.5 * (1.0 - lazycos(5.4 * iTime)) : 0.0;
+    float angle = mix(-0.86, 1.13, wave);
+    vec3 shoulder = vec3(0.287, 0.443, 0.002);
+    vec3 elbow = vec3(0.385, 0.381, 0.022);
+    vec3 hand = elbow + vec3(0.122 * cos(angle), 0.122 * sin(angle), 0.030);
+    float upper = sdCapsule(q, shoulder, elbow, 0.039);
+    float lower = sdCapsule(q, elbow, hand, 0.032);
+    float arm = smoothUnion(upper, lower, 0.025);
+    arm = smoothUnion(arm, sdSphere(q - hand, 0.043), 0.015);
+    return vec4(smoothUnion(body, arm, 0.047), SKIN);
+}
+
+vec4 sdEye(vec3 p) {
+    vec3 q = p - vec3(0.0, 0.492, 0.230);
+    float d = sdSphere(q, 0.217);
+
+    float front = dot(q, normalize(vec3(0.0, 0.035, 1.0))) / 0.217;
+    vec3 color = mix(vec3(0.90, 0.93, 0.90), vec3(0.15, 0.25, 0.32), smoothstep(0.645, 0.661, front));
+    vec3 iris = mix(vec3(0.09, 0.50, 0.84), vec3(0.21, 0.78, 0.98), smoothstep(0.68, 0.89, front));
+    color = mix(color, iris, smoothstep(0.694, 0.709, front));
+    color = mix(color, vec3(0.014, 0.022, 0.027), smoothstep(0.879, 0.892, front));
+    return vec4(d, color);
 }
 
 vec4 sdMonster(vec3 p)
 {
     // при рисовании сложного объекта из нескольких SDF, удобно на верхнем уровне
     // модифицировать p, чтобы двигать объект как целое
-    p -= vec3(0.0, 0.08, 0.0);
+    p -= vec3(0.0, 0.0, -0.7);
 
     vec4 res = sdBody(p);
 
@@ -88,25 +113,25 @@ vec3 calcNormal( in vec3 p ) // for function f(p)
 
 vec4 raycast(vec3 ray_origin, vec3 ray_direction)
 {
-
-    float EPS = 1e-3;
-
-
-    // p = ray_origin + t * ray_direction;
-
+    float floorT = ray_direction.y < 0.0 ? -ray_origin.y / ray_direction.y : FAR;
+    float limit = min(floorT, FAR);
     float t = 0.0;
-
-    for (int iter = 0; iter < 200; ++iter) {
-        vec4 res = sdTotal(ray_origin + t*ray_direction);
-        t += res.x;
-        if (res.x < EPS) {
-            return vec4(t, res.yzw);
+    for (int i = 0; i < 100; ++i) {
+        if (t >= limit) {
+            break;
         }
+
+        vec4 hit = sdMonster(ray_origin + t * ray_direction);
+        if (hit.x < EPS) {
+            return vec4(t, hit.yzw);
+        }
+        t += hit.x;
     }
-
-    return vec4(1e10, vec3(0.0, 0.0, 0.0));
+    if (floorT < FAR) {
+        return vec4(floorT, 1.0, 0.0, 0.0);
+    }
+    return vec4(FAR, 0.0, 0.0, 0.0);
 }
-
 
 float shading(vec3 p, vec3 light_source, vec3 normal)
 {
@@ -115,8 +140,7 @@ float shading(vec3 p, vec3 light_source, vec3 normal)
 
     float shading = dot(light_dir, normal);
 
-    return clamp(shading, 0.5, 1.0);
-
+    return max(shading, 0.0);
 }
 
 // phong model, see https://en.wikibooks.org/wiki/GLSL_Programming/GLUT/Specular_Highlights
@@ -130,26 +154,33 @@ float specular(vec3 p, vec3 light_source, vec3 N, vec3 camera_center, float shin
     return pow(max(dot(R, V), 0.0), shinyness);
 }
 
-
-float castShadow(vec3 p, vec3 light_source)
+float castShadow(vec3 p, vec3 normal, vec3 light_source)
 {
+    vec3 origin = p + 4.0 * EPS * normal;
 
-    vec3 light_dir = p - light_source;
+    vec3 light_dir = normalize(light_source - origin);
 
-    float target_dist = length(light_dir);
+    float end = length(light_source - origin), t = 0.004, visibility = 1.0;
+    for (int i = 0; i < 64; ++i) {
+        if (t >= end) {
+            break;
+        }
 
+        float d = sdMonster(origin + t * light_dir).x;
+        if (d < EPS) {
+            return 0.0;
+        }
 
-    if (raycast(light_source, normalize(light_dir)).x + 0.001 < target_dist) {
-        return 0.5;
+        visibility = min(visibility, 18.0 * d / t);
+        t += d;
     }
-
-    return 1.0;
+    return clamp(visibility, 0.0, 1.0);
 }
 
 
 void mainImage( out vec4 fragColor, in vec2 fragCoord )
 {
-    vec2 uv = fragCoord/iResolution.y;
+    vec2 uv = (fragCoord) / iResolution.y;
 
     vec2 wh = vec2(iResolution.x / iResolution.y, 1.0);
 
@@ -159,8 +190,10 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
 
 
     vec4 res = raycast(ray_origin, ray_direction);
-
-
+    if (res.x >= FAR) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
 
     vec3 col = res.yzw;
 
@@ -168,15 +201,24 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     vec3 surface_point = ray_origin + res.x*ray_direction;
     vec3 normal = calcNormal(surface_point);
 
-    vec3 light_source = vec3(1.0 + 2.5*sin(iTime), 10.0, 10.0);
+    // fancy checker floor pattern
+    bool floorHit = surface_point.y < 0.0002;
+    if (floorHit) {
+        vec2 tile = floor(surface_point.xz / 0.27);
+        float checker = mod(tile.x + tile.y, 2.0) - 0.5;
+        float footprint = res.x / (iResolution.y * max(-ray_direction.y, 0.0));
+        col *= 1.0 + 0.18 * checker * (1.0 - smoothstep(0.05, 0.23, footprint));
+    }
 
-    float shad = shading(surface_point, light_source, normal);
-    shad = min(shad, castShadow(surface_point, light_source));
-    col *= shad;
+    vec3 light_source = vec3(-1.7 + 0.9 * sin(iTime), 3.2, 1.8);
 
-    float spec = specular(surface_point, light_source, normal, ray_origin, 30.0);
-    col += vec3(1.0, 1.0, 1.0) * spec;
+    float diffuse = shading(surface_point, light_source, normal);
+    float highlight = specular(surface_point, light_source, normal, ray_origin, 30.0);
+    float visibility = castShadow(surface_point, normal, light_source);
 
+    // gloss
+    float gloss = col.g > 1.8 * col.b ? 0.0 : 1.0;
+    col = col * (0.3 + 0.7 * diffuse * visibility) + vec3(gloss * highlight * visibility);
 
 
     // Output to screen
