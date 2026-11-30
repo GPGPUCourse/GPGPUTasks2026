@@ -114,7 +114,7 @@ vec4 sdBody(vec3 p)
 vec4 sdEye(vec3 p)
 {
     float eyeScale = 0.85;
-    vec3 eyeP = (p - vec3(0.0, 0.57, -0.44)) / eyeScale;
+    vec3 eyeP = (p - vec3(0.0, 0.55, -0.44)) / eyeScale;
     vec4 res = vec4(sdSphere(eyeP, 0.17), vec3(0.95));
 
     vec4 iris = vec4(sdSphere(eyeP - vec3(0.0, 0.0, 0.10), 0.115), vec3(0.0, 0.75, 0.9));
@@ -129,6 +129,29 @@ vec4 sdEye(vec3 p)
     return res;
 }
 
+vec4 sdHat(vec3 p)
+{
+    vec3 hatP = p - vec3(0.015, 0.79, -0.67);
+    
+    float ca = cos(radians(8.0));
+    float sa = sin(radians(8.0));
+    hatP.xy = vec2(ca * hatP.x - sa * hatP.y,
+                   sa * hatP.x + ca * hatP.y);
+    hatP.yz = vec2(ca * hatP.y + sa * hatP.z,
+                   -sa * hatP.y + ca * hatP.z);
+
+    vec4 res = vec4(sdCone(hatP - vec3(0.0, 0.24, 0.0), normalize(vec2(0.12, 0.24)), 0.24),
+                    vec3(0.85, 0.025, 0.04));
+
+    float edge = sdEllipsoid(hatP, vec3(0.15, 0.036, 0.15));
+    if (edge < res.x) res = vec4(edge, vec3(1.0));
+
+    float top = sdSphere(hatP - vec3(0.0, 0.24, 0.0), 0.036);
+    if (top < res.x) res = vec4(top, vec3(1.0));
+
+    return res;
+}
+
 vec4 sdMonster(vec3 p)
 {
     // при рисовании сложного объекта из нескольких SDF, удобно на верхнем уровне
@@ -138,9 +161,10 @@ vec4 sdMonster(vec3 p)
     vec4 res = sdBody(p);
 
     vec4 eye = sdEye(p);
-    if (eye.x < res.x) {
-        res = eye;
-    }
+    if (eye.x < res.x) res = eye;
+
+    vec4 hat = sdHat(p);
+    if (hat.x < res.x) res = hat;
 
     return res;
 }
@@ -240,6 +264,7 @@ vec4 raycast(vec3 ray_origin, vec3 ray_direction)
     float t = 0.0;
 
     for (int iter = 0; iter < 200; ++iter) {
+        if (t > 100.0) break;
         vec4 res = sdTotal(ray_origin + t*ray_direction);
         t += res.x;
         if (res.x < EPS) {
@@ -302,6 +327,10 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
 
 
     vec4 res = raycast(ray_origin, ray_direction);
+    if (res.x > 100.0) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
 
 
 
