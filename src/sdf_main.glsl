@@ -32,15 +32,30 @@ float smoothMin(float first_distance, float second_distance, float blend_width)
     return min(first_distance, second_distance) - 0.25 * blend_width * blend * blend;
 }
 
+float sdCapsule(vec3 p, vec3 segment_start, vec3 segment_end, float radius)
+{
+    vec3 segment = segment_end - segment_start;
+    vec3 offset = p - segment_start;
+    float segment_position = clamp(dot(offset, segment) / dot(segment, segment), 0.0, 1.0);
+    return length(offset - segment_position * segment) - radius;
+}
+
 vec4 sdBody(vec3 p)
 {
     float lower_body_distance = sdSphere(p - vec3(0.0, 0.31, -0.7), 0.30);
     float head_distance = sdSphere(p - vec3(0.0, 0.63, -0.7), 0.235);
     float body_distance = smoothMin(lower_body_distance, head_distance, 0.12);
 
-    vec3 foot_position = vec3(abs(p.x), p.y, p.z);
-    float foot_distance = sdSphere(foot_position - vec3(0.13, 0.025, -0.7), 0.105);
+    vec3 mirrored_position = vec3(abs(p.x), p.y, p.z);
+    float foot_distance = sdSphere(mirrored_position - vec3(0.13, 0.025, -0.7), 0.105);
     body_distance = smoothMin(body_distance, foot_distance, 0.06);
+
+    float arm_distance = sdCapsule(
+        mirrored_position,
+        vec3(0.24, 0.40, -0.7),
+        vec3(0.36, 0.22, -0.7),
+        0.065);
+    body_distance = smoothMin(body_distance, arm_distance, 0.06);
 
     return vec4(body_distance, vec3(0.0, 1.0, 0.0));
 }
