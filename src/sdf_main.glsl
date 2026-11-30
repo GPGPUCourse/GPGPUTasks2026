@@ -26,23 +26,53 @@ float lazycos(float angle)
 
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
+float smoothUnion(float a, float b, float radius)
+{
+    float h = max(radius - abs(a - b), 0.0) / radius;
+    return min(a, b) - 0.25 * radius * h * h;
+}
+
+float sdCapsule(vec3 p, vec3 a, vec3 b, float radius)
+{
+    vec3 axis = b - a;
+    vec3 offset = p - a;
+    float t = clamp(dot(offset, axis) / dot(axis, axis), 0.0, 1.0);
+    return length(offset - t * axis) - radius;
+}
+
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
+    vec3 radii = vec3(0.30, 0.40, 0.24);
+    vec3 body = (p - vec3(0.0, 0.36, -0.60)) / radii;
+    float d = radii.z * sdSphere(body, 1.0);
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
+    vec3 side = vec3(abs(p.x), p.yz);
+    float arm = sdCapsule(side, vec3(0.23, 0.38, -0.60),
+                         vec3(0.35, 0.23, -0.57), 0.045);
+    float leg = sdCapsule(side, vec3(0.085, 0.09, -0.59),
+                         vec3(0.085, -0.025, -0.56), 0.055);
+    d = smoothUnion(d, arm, 0.055);
+    d = smoothUnion(d, leg, 0.045);
 
     // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+    return vec4(d, vec3(0.12, 0.78, 0.045));
 }
 
 vec4 sdEye(vec3 p)
 {
+    vec3 eye = p - vec3(0.0, 0.60, -0.43);
+    float d = sdSphere(eye, 0.145);
+    float ring = length(eye.xy - vec2(0.0, 0.018));
+    vec3 color = vec3(0.94, 0.97, 0.95);
 
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+    if (eye.z > 0.0) {
+        color = mix(vec3(0.015, 0.025, 0.03), vec3(0.035, 0.66, 0.65),
+                    smoothstep(0.046, 0.049, ring));
+        color = mix(color, vec3(0.94, 0.97, 0.95),
+                    smoothstep(0.088, 0.091, ring));
+    }
 
-    return res;
+    return vec4(d, color);
 }
 
 vec4 sdMonster(vec3 p)
@@ -159,8 +189,10 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
 
 
     vec4 res = raycast(ray_origin, ray_direction);
-
-
+    if (res.x == 1e10) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
 
     vec3 col = res.yzw;
 
@@ -168,7 +200,7 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     vec3 surface_point = ray_origin + res.x*ray_direction;
     vec3 normal = calcNormal(surface_point);
 
-    vec3 light_source = vec3(1.0 + 2.5*sin(iTime), 10.0, 10.0);
+    vec3 light_source = vec3(1.5, 3.0, 3.0);
 
     float shad = shading(surface_point, light_source, normal);
     shad = min(shad, castShadow(surface_point, light_source));
