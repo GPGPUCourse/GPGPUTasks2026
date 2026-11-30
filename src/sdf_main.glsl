@@ -26,23 +26,31 @@ float lazycos(float angle)
 
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
+float capsule(vec3 p, vec3 a, vec3 b, float r)
+{
+    vec3 axis = b - a;
+    float h = clamp(dot(p - a, axis) / dot(axis, axis), 0.0, 1.0);
+    return length(p - a - h * axis) - r;
+}
+
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
-
+    vec3 q = vec3(abs(p.x), p.y, p.z + 0.7);
     // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
-
+    float d = sdSphere((q - vec3(0.0, 0.38, 0.0)) / vec3(0.86, 1.0, 0.78), 0.38) * 0.78;
+    float foot = capsule(q, vec3(0.16, 0.12, 0.0), vec3(0.18, 0.0, 0.09), 0.08);
+    float wave = p.x > 0.0 ? lazycos(4.0 * iTime) : -1.0;
+    float arm = capsule(q, vec3(0.24, 0.39, 0.0), vec3(0.48, 0.44 + 0.14 * wave, 0.04), 0.055);
     // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+    return vec4(min(d, min(foot, arm)), 0.25, 0.82, 0.12);
 }
 
 vec4 sdEye(vec3 p)
 {
-
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
-
-    return res;
+    vec3 q = vec3(abs(p.x), p.y, p.z) - vec3(0.13, 0.57, -0.5);
+    float d = sdSphere(q, 0.155);
+    vec3 color = length(q.xy) < 0.069 && q.z > 0.0 ? vec3(0.025) : vec3(0.98);
+    return vec4(d, color);
 }
 
 vec4 sdMonster(vec3 p)
@@ -99,6 +107,7 @@ vec4 raycast(vec3 ray_origin, vec3 ray_direction)
     for (int iter = 0; iter < 200; ++iter) {
         vec4 res = sdTotal(ray_origin + t*ray_direction);
         t += res.x;
+        if (t > 100.0) break;
         if (res.x < EPS) {
             return vec4(t, res.yzw);
         }
@@ -161,6 +170,11 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     vec4 res = raycast(ray_origin, ray_direction);
 
 
+
+    if (res.x >= 1e10) {
+        fragColor = vec4(0.55, 0.76, 0.94, 1.0);
+        return;
+    }
 
     vec3 col = res.yzw;
 
