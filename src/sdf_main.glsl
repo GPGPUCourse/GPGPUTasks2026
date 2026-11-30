@@ -26,15 +26,19 @@ float lazycos(float angle)
 
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
+float smoothMin(float first_distance, float second_distance, float blend_width)
+{
+    float blend = max(blend_width - abs(first_distance - second_distance), 0.0) / blend_width;
+    return min(first_distance, second_distance) - 0.25 * blend_width * blend * blend;
+}
+
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
+    float lower_body_distance = sdSphere(p - vec3(0.0, 0.31, -0.7), 0.30);
+    float head_distance = sdSphere(p - vec3(0.0, 0.63, -0.7), 0.235);
+    float body_distance = smoothMin(lower_body_distance, head_distance, 0.12);
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
-
-    // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+    return vec4(body_distance, vec3(0.0, 1.0, 0.0));
 }
 
 vec4 sdEye(vec3 p)
