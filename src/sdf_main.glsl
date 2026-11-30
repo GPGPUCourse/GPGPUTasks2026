@@ -38,6 +38,10 @@ vec4 sdBody(vec3 p)
     float head_distance = sdSphere(p - vec3(0.0, 0.63, -0.7), 0.235);
     float body_distance = smoothMin(lower_body_distance, head_distance, 0.12);
 
+    vec3 foot_position = vec3(abs(p.x), p.y, p.z);
+    float foot_distance = sdSphere(foot_position - vec3(0.13, 0.025, -0.7), 0.105);
+    body_distance = smoothMin(body_distance, foot_distance, 0.06);
+
     return vec4(body_distance, vec3(0.0, 1.0, 0.0));
 }
 
