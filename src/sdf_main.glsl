@@ -191,8 +191,10 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
 
 
     vec4 res = raycast(ray_origin, ray_direction);
-
-
+    if (res.x >= 1e10) {
+        fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
 
     vec3 col = res.yzw;
 
@@ -200,7 +202,7 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     vec3 surface_point = ray_origin + res.x*ray_direction;
     vec3 normal = calcNormal(surface_point);
 
-    vec3 light_source = vec3(1.0 + 2.5*sin(iTime), 10.0, 10.0);
+    vec3 light_source = vec3(1.0, 10.0, 10.0);
 
     float shad = shading(surface_point, light_source, normal);
     shad = min(shad, castShadow(surface_point, light_source));
