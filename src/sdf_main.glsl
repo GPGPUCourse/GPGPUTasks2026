@@ -24,27 +24,90 @@ float lazycos(float angle)
     return 1.0;
 }
 
+float smoothUnion(float a, float b, float k)
+{
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
+    vec3 q = p - vec3(0.0, 0.45, -0.7);
+    q.y *= 0.8;
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
+    float d = sdSphere(q, 0.35);
+    vec3 left_arm = p - vec3(-0.36, 0.42, -0.7);
+    left_arm.y *= 0.5;
+    
+    d = smoothUnion(d, sdSphere(left_arm, 0.065), 0.04);
+    
+    
+    
+    float angle = 0.9 * (1.0 - lazycos(iTime * 3.0));
+    float c = cos(angle);
+    float s = sin(angle);
 
-    // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+    vec3 right_arm = p - vec3(0.32, 0.52, -0.7);
+
+    right_arm.xy = vec2(
+        c * right_arm.x + s * right_arm.y,
+       -s * right_arm.x + c * right_arm.y);
+
+    right_arm -= vec3(0.04, -0.10, 0.0);
+    right_arm.y *= 0.5;
+
+    d = smoothUnion(d, sdSphere(right_arm, 0.065), 0.04);
+
+    d = smoothUnion(
+        d, sdSphere(p - vec3(-0.11, 0.0, -0.7), 0.08), 0.04);
+
+    d = smoothUnion(
+        d, sdSphere(p - vec3(0.11, 0.0, -0.7), 0.08), 0.04);
+     
+    
+        
+    return vec4(d, vec3(0.1, 0.8, 0.03));
 }
 
 vec4 sdEye(vec3 p)
 {
+    vec3 gaze_offset = vec3(
+        0.025 * sin(iTime),
+        0.015 * sin(iTime * 0.7),
+        0.0);
 
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+    float phase = mod(iTime, 4.0);
+    float blink = 1.0 - smoothstep(
+        0.0, 0.12, abs(phase - 3.5));
+
+    float lid_height = mix(0.81, 0.47, blink);
+
+    float white = sdSphere(
+        p - vec3(0.0, 0.64, -0.43), 0.16);
+
+    vec4 res = vec4(white, vec3(1.0));
+
+    float iris = sdSphere(
+        p - vec3(0.0, 0.64, -0.29) - gaze_offset, 0.09);
+
+    if (iris < res.x)
+        res = vec4(iris, vec3(0.0, 0.65, 0.8));
+
+    float pupil = sdSphere(
+        p - vec3(0.0, 0.64, -0.22) - gaze_offset, 0.045);
+
+    if (pupil < res.x)
+        res = vec4(pupil, vec3(0.0));
+
+    float lid = p.y - lid_height;
+
+    if (lid > res.x)
+        res = vec4(lid, vec3(0.1, 0.8, 0.03));
 
     return res;
 }
-
 vec4 sdMonster(vec3 p)
 {
     // при рисовании сложного объекта из нескольких SDF, удобно на верхнем уровне
