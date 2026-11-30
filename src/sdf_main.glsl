@@ -5,10 +5,58 @@ float sdSphere(vec3 p, float r)
     return length(p) - r;
 }
 
+float sdEllipsoid( vec3 p, vec3 r )
+{
+  float k0 = length(p/r);
+  float k1 = length(p/(r*r));
+  return k0*(k0-1.0)/k1;
+}
+
+// round sdRoundCone
+// r1 - radius for y=0 cone part
+// r2 - radius for y=h cone part
+// h - height of cone
+float sdRoundCone( vec3 p, float r1, float r2, float h )
+{
+  float b = (r1-r2)/h;
+  float a = sqrt(1.0-b*b);
+
+  vec2 q = vec2( length(p.xz), p.y );
+  float k = dot(q,vec2(-b,a));
+  if( k<0.0 ) return length(q) - r1;
+  if( k>a*h ) return length(q-vec2(0.0,h)) - r2;
+  return dot(q, vec2(a,b) ) - r1;
+}
+
+float sdCone( vec3 p, vec2 c, float h )
+{
+  // c is the sin/cos of the angle, h is height
+  // Alternatively pass q instead of (c,h),
+  // which is the point at the base in 2D
+  vec2 q = h*vec2(c.x/c.y,-1.0);
+
+  vec2 w = vec2( length(p.xz), p.y );
+  vec2 a = w - q*clamp( dot(w,q)/dot(q,q), 0.0, 1.0 );
+  vec2 b = w - q*vec2( clamp( w.x/q.x, 0.0, 1.0 ), 1.0 );
+  float k = sign( q.y );
+  float d = min(dot( a, a ),dot(b, b));
+  float s = max( k*(w.x*q.y-w.y*q.x),k*(w.y-q.y)  );
+  return sqrt(d)*sign(s);
+}
+
 // XZ plane
 float sdPlane(vec3 p)
 {
     return p.y;
+}
+
+// smooth minimum
+// exponential
+float smin( float a, float b, float k )
+{
+    k *= 1.0;
+    float r = exp2(-a/k) + exp2(-b/k);
+    return -k*log2(r);
 }
 
 // косинус который пропускает некоторые периоды, удобно чтобы махать ручкой не все время
@@ -28,10 +76,36 @@ float lazycos(float angle)
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
+    // body
+    vec3 bodyP = p - vec3(0.0, 0.40, -0.7);
+    float body = sdEllipsoid(bodyP, vec3(0.263, 0.397, 0.31));
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
+    // arms
+    float armLength = 0.15;
+    float armAngle = radians(30.0);
+    float ca = cos(armAngle);
+    float sa = sin(armAngle);
+    vec3 leftArmP = p - vec3(-0.23, 0.33, -0.7);
+    float leftArm = sdRoundCone(vec3(-ca * leftArmP.x + sa * leftArmP.y,
+                                     -sa * leftArmP.x - ca * leftArmP.y,
+                                     leftArmP.z), 0.052, 0.035, armLength);
+    armAngle += radians(50.0) * (1.0 - lazycos(iTime * 10.0));
+    ca = cos(armAngle);
+    sa = sin(armAngle);
+    vec3 rightArmP = p - vec3(0.23, 0.33, -0.7);
+    float rightArm = sdRoundCone(vec3(ca * rightArmP.x + sa * rightArmP.y,
+                                      sa * rightArmP.x - ca * rightArmP.y,
+                                      rightArmP.z), 0.052, 0.035, armLength);
+    float arms = min(leftArm, rightArm);
+
+    // legs
+    float leftLeg = sdRoundCone(vec3(p.x + 0.12, p.y, p.z + 0.7), 0.05, 0.05, 0.2);
+    float rightLeg = sdRoundCone(vec3(p.x - 0.12, p.y, p.z + 0.7), 0.05, 0.05, 0.2);
+    float legs = min(leftLeg, rightLeg);
+
+    // d
+    float d = smin(body, arms, 0.01);
+    d = smin(d, legs, 0.01);
 
     // return distance and color
     return vec4(d, vec3(0.0, 1.0, 0.0));
@@ -39,9 +113,19 @@ vec4 sdBody(vec3 p)
 
 vec4 sdEye(vec3 p)
 {
+    float eyeScale = 0.85;
+    vec3 eyeP = (p - vec3(0.0, 0.57, -0.44)) / eyeScale;
+    vec4 res = vec4(sdSphere(eyeP, 0.17), vec3(0.95));
 
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+    vec4 iris = vec4(sdSphere(eyeP - vec3(0.0, 0.0, 0.10), 0.115), vec3(0.0, 0.75, 0.9));
+    if (iris.x < res.x) res = iris;
 
+    vec4 pupil = vec4(sdSphere(eyeP - vec3(0.0, 0.0, 0.17), 0.065), vec3(0.015, 0.02, 0.025));
+    if (pupil.x < res.x) res = pupil;
+
+    vec4 glint = vec4(sdSphere(eyeP - vec3(-0.025, 0.03, 0.22), 0.022), vec3(1.0));
+    if (glint.x < res.x) res = glint;
+    res.x *= eyeScale;
     return res;
 }
 
@@ -62,10 +146,69 @@ vec4 sdMonster(vec3 p)
 }
 
 
+vec4 sdChristmasTree(vec3 p)
+{
+    const vec3 BROWN = vec3(0.32, 0.13, 0.04);
+    const vec3 GOLD = vec3(1.0, 0.75, 0.10);
+    const vec3 RED = vec3(1.0, 0.08, 0.06);
+    const vec3 YELLOW = vec3(1.0, 0.70, 0.06);
+    const vec3 BLUE = vec3(0.08, 0.45, 1.0);
+    const vec3 GREEN = vec3(0.025, 0.30, 0.09);
+    const vec3 LIGHT_GREEN = vec3(0.0, 0.07, 0.0);
+
+    vec3 treeP = p - vec3(-0.63, 0.0, -1.0);
+
+    float angle = 0.6 * iTime;
+    float ca = cos(angle);
+    float sa = sin(angle);
+    treeP.xz = mat2(ca, -sa, sa, ca) * treeP.xz;
+
+    float trunk = sdRoundCone(treeP - vec3(0.0, 0.035, 0.0), 0.035, 0.035, 0.20);
+    vec4 res = vec4(trunk, BROWN);
+
+    for (int level = 0; level < 3; ++level) {
+        float levelF = float(level);
+        float bottom = 0.18 + 0.20 * levelF;
+        float radius = 0.30 - 0.0675 * levelF;
+        float height = 0.40 - 0.03 * levelF;
+
+        vec3 coneP = treeP - vec3(0.0, bottom + height, 0.0);
+        float cone = sdCone(coneP, normalize(vec2(radius, height)), height);
+
+        if (cone < res.x) {
+            res = vec4(cone, GREEN + LIGHT_GREEN * levelF);
+        }
+
+        float ringRadius = radius * (1.0 - 0.055 / height) + 0.012;
+        for (int i = 0; i < 5; ++i) {
+            float angle = float(i) * radians(360.0 / 5.0) + levelF * 0.55;
+            vec3 center = vec3(ringRadius * sin(angle), bottom + 0.055, ringRadius * cos(angle));
+            float ball = sdSphere(treeP - center, 0.026);
+
+            vec3 color = RED;
+            if (i % 3 == 1) color = YELLOW;
+            if (i % 3 == 2) color = BLUE;
+
+            if (ball < res.x) {
+                res = vec4(ball, color);
+            }
+        }
+    }
+
+    float star = sdSphere(treeP - vec3(0.0, 0.94, 0.0), 0.045);
+    if (star < res.x) {
+        res = vec4(star, GOLD);
+    }
+
+    return res;
+}
+
 vec4 sdTotal(vec3 p)
 {
     vec4 res = sdMonster(p);
 
+    vec4 tree = sdChristmasTree(p);
+    if (tree.x < res.x) res = tree;
 
     float dist = sdPlane(p);
     if (dist < res.x) {
