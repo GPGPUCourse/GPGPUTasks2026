@@ -62,10 +62,9 @@ vec4 sdBody(vec3 p)
 
 vec4 sdEye(vec3 p)
 {
-
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
-
-    return res;
+    vec3 eye_position = p - vec3(0.0, 0.625, -0.52);
+    float eye_distance = sdSphere(eye_position, 0.165);
+    return vec4(eye_distance, vec3(1.0));
 }
 
 vec4 sdMonster(vec3 p)
