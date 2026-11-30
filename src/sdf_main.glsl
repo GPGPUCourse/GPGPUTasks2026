@@ -64,7 +64,17 @@ vec4 sdEye(vec3 p)
 {
     vec3 eye_position = p - vec3(0.0, 0.625, -0.52);
     float eye_distance = sdSphere(eye_position, 0.165);
-    return vec4(eye_distance, vec3(1.0));
+    vec3 eye_color = vec3(1.0);
+    if (eye_position.z > 0.0) {
+        float distance_from_center = length(eye_position.xy);
+        if (distance_from_center < 0.055) {
+            eye_color = vec3(0.015, 0.02, 0.025);
+        } else if (distance_from_center < 0.095) {
+            eye_color = vec3(0.05, 0.75, 0.72);
+        }
+    }
+
+    return vec4(eye_distance, eye_color);
 }
 
 vec4 sdMonster(vec3 p)
