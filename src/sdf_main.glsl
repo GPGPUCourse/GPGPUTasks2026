@@ -5,10 +5,36 @@ float sdSphere(vec3 p, float r)
     return length(p) - r;
 }
 
+float sdDisk(vec3 p, float r, float h)
+{
+    vec2 d = vec2(length(p.xy) - r, abs(p.z) - h);
+
+    return min(max(d.x, d.y), 0.0) +
+           length(max(d, vec2(0.0)));
+}
+
+float smin(float a, float b, float k)
+{
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
 // XZ plane
 float sdPlane(vec3 p)
 {
     return p.y;
+}
+
+vec3 rotateZ(vec3 p, float angle)
+{
+    float c = cos(angle);
+    float s = sin(angle);
+
+    return vec3(
+        c * p.x - s * p.y,
+        s * p.x + c * p.y,
+        p.z
+    );
 }
 
 // косинус который пропускает некоторые периоды, удобно чтобы махать ручкой не все время
@@ -24,25 +50,105 @@ float lazycos(float angle)
     return 1.0;
 }
 
-// возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
-// способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
-
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
+    float d2 = sdSphere((p - vec3(0.0, 0.80, -0.7)), 0.25);
+    float d1 = sdSphere((p - vec3(0.0, 0.50, -0.7)), 0.35);
+    float d = smin(d1, d2, 0.15);
 
     // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+    return vec4(d, vec3(0.0, 0.7, 0.0));
+}
+
+vec3 rotateX(vec3 p, float angle)
+{
+    float c = cos(angle);
+    float s = sin(angle);
+
+    return vec3(
+        p.x,
+        c * p.y - s * p.z,
+        s * p.y + c * p.z
+    );
+}
+
+vec4 sdRoundPanel(vec3 p, float s, float r, vec3 center, float gradus)
+{
+    float angle = radians(gradus);
+    
+    vec3 q = p - center;
+
+    q = rotateX(q, -angle);
+
+    float d = sdDisk(q, r, s);
+
+    return vec4(d, vec3(0.4029, 0.2495, 0.0642));
+}
+
+vec4 sdHad(vec3 p) {
+    vec3 center1 = vec3(0.0, 0.8, -0.8);
+    vec3 center2 = vec3(0.0, 1.2, -0.85);
+    vec4 d1 = sdRoundPanel(p, 0.01, 0.4, center1, 70.0);
+    vec4 d2 = sdRoundPanel(p, 0.4, 0.25, center2, 65.0);
+    if (d2.x < d1.x) {
+        d1.x = d2.x;
+    }
+    
+    return d1;
 }
 
 vec4 sdEye(vec3 p)
 {
+    float d = sdSphere((p - vec3(0.0, 0.75, -0.55)), 0.17);
+    float dz = sdSphere((p - vec3(0.0, 0.75, -0.45)), 0.08);
+    vec3 color = vec3(1.0, 1.0, 1.0);
+    
+    if (dz < d) {
+        d = dz;
+        color = vec3(0.0, 0.0, 1.0);
+    }
+    
+    return vec4(d, color);
+}
 
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
+vec4 sdLegs(vec3 p)
+{
+    vec2 leg1 = vec2(0.0);
+    vec2 leg2 = vec2(0.0);
+    leg1.x = sdSphere((p - vec3(-0.15, 0.0, -0.65)), 0.07);
+    leg1.y = sdSphere((p - vec3(-0.15, 0.2, -0.65)), 0.11);
+    leg2.x = sdSphere((p - vec3(0.15, 0.0, -0.65)), 0.07);
+    leg2.y = sdSphere((p - vec3(0.15, 0.2, -0.65)), 0.11);
 
-    return res;
+    float d1 = smin(leg1.x, leg1.y, 0.19);
+    float d2 = smin(leg2.x, leg2.y, 0.19);
+
+    return vec4(min(d1, d2), vec3(0.0, 1.0, 0.0));
+}
+
+vec4 sdArms(vec3 p)
+{
+    vec2 arm1 = vec2(0.0);
+    vec2 arm2 = vec2(0.0);
+
+    arm1.x = sdSphere(p - vec3(-0.29, 0.50, -0.7), 0.12);
+    arm1.y = sdSphere(p - vec3(-0.43, 0.35, -0.7), 0.09);
+
+    float d1 = smin(arm1.x, arm1.y, 0.15);
+
+    vec3 pivot = vec3(0.29, 0.50, -0.7);
+
+    float angle = 0.7 * (1.0 - lazycos(iTime * 4.0));
+    vec3 q = p - pivot;
+    q = rotateZ(q, -angle);
+    q += pivot;
+
+    arm2.x = sdSphere(q - vec3(0.29, 0.50, -0.7), 0.12);
+    arm2.y = sdSphere(q - vec3(0.43, 0.35, -0.7), 0.09);
+
+    float d2 = smin(arm2.x, arm2.y, 0.15);
+
+    return vec4(min(d1, d2), vec3(0.0, 1.0, 0.0));
 }
 
 vec4 sdMonster(vec3 p)
@@ -52,6 +158,17 @@ vec4 sdMonster(vec3 p)
     p -= vec3(0.0, 0.08, 0.0);
 
     vec4 res = sdBody(p);
+    vec4 legs = sdLegs(p);
+    
+    res.x = smin(res.x, legs.x, 0.05);
+    
+    vec4 arms = sdArms(p);
+    res.x = smin(res.x, arms.x, 0.06);
+    
+    vec4 had = sdHad(p);
+    if (had.x < res.x) {
+        res = had;
+    }
 
     vec4 eye = sdEye(p);
     if (eye.x < res.x) {
@@ -69,7 +186,7 @@ vec4 sdTotal(vec3 p)
 
     float dist = sdPlane(p);
     if (dist < res.x) {
-        res = vec4(dist, vec3(1.0, 0.0, 0.0));
+        res = vec4(dist, vec3(0.5, 0.0, 0.0));
     }
 
     return res;
@@ -104,7 +221,7 @@ vec4 raycast(vec3 ray_origin, vec3 ray_direction)
         }
     }
 
-    return vec4(1e10, vec3(0.0, 0.0, 0.0));
+    return vec4(1e10, vec3(0.3, 0.9, 0.9));
 }
 
 
