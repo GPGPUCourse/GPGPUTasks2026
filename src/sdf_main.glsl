@@ -72,12 +72,24 @@ float lazycos(float angle)
     return 1.0;
 }
 
+float lazysin(float angle)
+{
+    int nsleep = 2;
+
+    int iperiod = int(angle / 6.28318530718) % nsleep;
+    if (iperiod < 1) {
+        return sin(angle);
+    }
+
+    return 0.0;
+}
+
 // возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
 // способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
 vec4 sdBody(vec3 p)
 {
     // body
-    vec3 bodyP = p - vec3(0.0, 0.40, -0.7);
+    vec3 bodyP = p - vec3(0.0, 0.48, -0.7);
     float body = sdEllipsoid(bodyP, vec3(0.263, 0.397, 0.31));
 
     // arms
@@ -85,22 +97,22 @@ vec4 sdBody(vec3 p)
     float armAngle = radians(30.0);
     float ca = cos(armAngle);
     float sa = sin(armAngle);
-    vec3 leftArmP = p - vec3(-0.23, 0.33, -0.7);
+    vec3 leftArmP = p - vec3(-0.23, 0.41, -0.7);
     float leftArm = sdRoundCone(vec3(-ca * leftArmP.x + sa * leftArmP.y,
                                      -sa * leftArmP.x - ca * leftArmP.y,
                                      leftArmP.z), 0.052, 0.035, armLength);
     armAngle += radians(50.0) * (1.0 - lazycos(iTime * 10.0));
     ca = cos(armAngle);
     sa = sin(armAngle);
-    vec3 rightArmP = p - vec3(0.23, 0.33, -0.7);
+    vec3 rightArmP = p - vec3(0.23, 0.41, -0.7);
     float rightArm = sdRoundCone(vec3(ca * rightArmP.x + sa * rightArmP.y,
                                       sa * rightArmP.x - ca * rightArmP.y,
                                       rightArmP.z), 0.052, 0.035, armLength);
     float arms = min(leftArm, rightArm);
 
     // legs
-    float leftLeg = sdRoundCone(vec3(p.x + 0.12, p.y, p.z + 0.7), 0.05, 0.05, 0.2);
-    float rightLeg = sdRoundCone(vec3(p.x - 0.12, p.y, p.z + 0.7), 0.05, 0.05, 0.2);
+    float leftLeg = sdRoundCone(vec3(p.x + 0.12, p.y - 0.08, p.z + 0.7), 0.05, 0.05, 0.2);
+    float rightLeg = sdRoundCone(vec3(p.x - 0.12, p.y - 0.08, p.z + 0.7), 0.05, 0.05, 0.2);
     float legs = min(leftLeg, rightLeg);
 
     // d
@@ -111,10 +123,22 @@ vec4 sdBody(vec3 p)
     return vec4(d, vec3(0.0, 1.0, 0.0));
 }
 
-vec4 sdEye(vec3 p)
+vec4 sdEye(vec3 p, vec3 cameraPos)
 {
+    const vec3 EYE_CENTER = vec3(0.0, 0.63, -0.44);
+
     float eyeScale = 0.85;
-    vec3 eyeP = (p - vec3(0.0, 0.55, -0.44)) / eyeScale;
+    vec3 fromEye = normalize(cameraPos - EYE_CENTER);
+    vec3 eyeOffset = p - EYE_CENTER;
+
+    vec3 eyeRight = normalize(cross(vec3(0.0, 1.0, 0.0), fromEye));
+    vec3 eyeUp = cross(fromEye, eyeRight);
+
+    vec3 eyeP = vec3(
+        dot(eyeOffset, eyeRight),
+        dot(eyeOffset, eyeUp),
+        dot(eyeOffset, fromEye)) / eyeScale;
+
     vec4 res = vec4(sdSphere(eyeP, 0.17), vec3(0.95));
 
     vec4 iris = vec4(sdSphere(eyeP - vec3(0.0, 0.0, 0.10), 0.115), vec3(0.0, 0.75, 0.9));
@@ -131,7 +155,7 @@ vec4 sdEye(vec3 p)
 
 vec4 sdHat(vec3 p)
 {
-    vec3 hatP = p - vec3(0.015, 0.79, -0.67);
+    vec3 hatP = p - vec3(0.015, 0.87, -0.67);
     
     float ca = cos(radians(8.0));
     float sa = sin(radians(8.0));
@@ -152,15 +176,15 @@ vec4 sdHat(vec3 p)
     return res;
 }
 
-vec4 sdMonster(vec3 p)
+vec4 sdMonster(vec3 p, vec3 cameraPos)
 {
     // при рисовании сложного объекта из нескольких SDF, удобно на верхнем уровне
     // модифицировать p, чтобы двигать объект как целое
-    p -= vec3(0.0, 0.08, 0.0);
+    // (removed)
 
     vec4 res = sdBody(p);
 
-    vec4 eye = sdEye(p);
+    vec4 eye = sdEye(p, cameraPos);
     if (eye.x < res.x) res = eye;
 
     vec4 hat = sdHat(p);
@@ -227,9 +251,9 @@ vec4 sdChristmasTree(vec3 p)
     return res;
 }
 
-vec4 sdTotal(vec3 p)
+vec4 sdTotal(vec3 p, vec3 cameraPos)
 {
-    vec4 res = sdMonster(p);
+    vec4 res = sdMonster(p, cameraPos);
 
     vec4 tree = sdChristmasTree(p);
     if (tree.x < res.x) res = tree;
@@ -243,17 +267,19 @@ vec4 sdTotal(vec3 p)
 }
 
 // see https://iquilezles.org/articles/normalsSDF/
-vec3 calcNormal( in vec3 p ) // for function f(p)
+vec3 calcNormal(in vec3 p, vec3 cameraPos) // for function f(p)
 {
     const float eps = 0.0001; // or some other value
     const vec2 h = vec2(eps,0);
-    return normalize( vec3(sdTotal(p+h.xyy).x - sdTotal(p-h.xyy).x,
-    sdTotal(p+h.yxy).x - sdTotal(p-h.yxy).x,
-    sdTotal(p+h.yyx).x - sdTotal(p-h.yyx).x ) );
+    return normalize(vec3(
+        sdTotal(p+h.xyy, cameraPos).x - sdTotal(p-h.xyy, cameraPos).x,
+        sdTotal(p+h.yxy, cameraPos).x - sdTotal(p-h.yxy, cameraPos).x,
+        sdTotal(p+h.yyx, cameraPos).x - sdTotal(p-h.yyx, cameraPos).x)
+    );
 }
 
 
-vec4 raycast(vec3 ray_origin, vec3 ray_direction)
+vec4 raycast(vec3 ray_origin, vec3 ray_direction, vec3 cameraPos)
 {
 
     float EPS = 1e-3;
@@ -265,7 +291,7 @@ vec4 raycast(vec3 ray_origin, vec3 ray_direction)
 
     for (int iter = 0; iter < 200; ++iter) {
         if (t > 100.0) break;
-        vec4 res = sdTotal(ray_origin + t*ray_direction);
+        vec4 res = sdTotal(ray_origin + t*ray_direction, cameraPos);
         t += res.x;
         if (res.x < EPS) {
             return vec4(t, res.yzw);
@@ -299,7 +325,7 @@ float specular(vec3 p, vec3 light_source, vec3 N, vec3 camera_center, float shin
 }
 
 
-float castShadow(vec3 p, vec3 light_source)
+float castShadow(vec3 p, vec3 light_source, vec3 cameraPos)
 {
 
     vec3 light_dir = p - light_source;
@@ -307,7 +333,7 @@ float castShadow(vec3 p, vec3 light_source)
     float target_dist = length(light_dir);
 
 
-    if (raycast(light_source, normalize(light_dir)).x + 0.001 < target_dist) {
+    if (raycast(light_source, normalize(light_dir), cameraPos).x + 0.001 < target_dist) {
         return 0.5;
     }
 
@@ -322,11 +348,24 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
     vec2 wh = vec2(iResolution.x / iResolution.y, 1.0);
 
 
-    vec3 ray_origin = vec3(0.0, 0.5, 1.0);
-    vec3 ray_direction = normalize(vec3(uv - 0.5*wh, -1.0));
+    vec3 target = vec3(0.0, 0.48, -0.7);
+    float orbitAngle = radians(25.0) * lazysin(iTime * 0.7);
+
+    vec3 ray_origin = target + vec3(1.7 * sin(orbitAngle), 0.02, 1.7 * cos(orbitAngle));
+
+    // same calculations i used in course of comp graphics (wgsl)
+    vec3 forward = normalize(target - ray_origin);
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 cameraUp = cross(right, forward);
+
+    vec3 ray_direction = normalize(
+        forward
+        + (uv.x - 0.5 * wh.x) * right
+        + (uv.y - 0.5 * wh.y) * cameraUp
+    );
 
 
-    vec4 res = raycast(ray_origin, ray_direction);
+    vec4 res = raycast(ray_origin, ray_direction, ray_origin);
     if (res.x > 100.0) {
         fragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
@@ -338,12 +377,12 @@ void mainImage( out vec4 fragColor, in vec2 fragCoord )
 
 
     vec3 surface_point = ray_origin + res.x*ray_direction;
-    vec3 normal = calcNormal(surface_point);
+    vec3 normal = calcNormal(surface_point, ray_origin);
 
     vec3 light_source = vec3(1.0 + 2.5*sin(iTime), 10.0, 10.0);
 
     float shad = shading(surface_point, light_source, normal);
-    shad = min(shad, castShadow(surface_point, light_source));
+    shad = min(shad, castShadow(surface_point, light_source, ray_origin));
     col *= shad;
 
     float spec = specular(surface_point, light_source, normal, ray_origin, 30.0);
