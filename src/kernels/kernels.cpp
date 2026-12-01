@@ -28,7 +28,12 @@ void fill_buffer_with_zeros(const gpu::WorkSize &workSize,
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
 }
-void radix_sort_01_local_counting(const gpu::WorkSize &workSize, const gpu::gpu_mem_32u &values, gpu::gpu_mem_32u &buffer1, unsigned int a1, unsigned int a2)
+void prefix_sum_compute(const gpu::WorkSize &workSize, const gpu::gpu_mem_32u &input, gpu::gpu_mem_32u &sum_buffer, gpu::gpu_mem_32u &block_additives, gpu::gpu_mem_32u &output, unsigned int n)
+{
+    // dummy implementation if CUDA_SUPPORT is disabled
+    rassert(false, 54623523412413);
+}
+void radix_sort_01_local_counting(const gpu::WorkSize &workSize, const gpu::gpu_mem_32u &values, gpu::gpu_mem_32u &ones_ones_buffer, gpu::gpu_mem_32u &ones_zeros_buffer, unsigned int bit_offset, unsigned int n)
 {
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
@@ -43,7 +48,7 @@ void radix_sort_03_global_prefixes_scan_accumulation(const gpu::WorkSize &workSi
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
 }
-void radix_sort_04_scatter(const gpu::WorkSize &workSize, const gpu::gpu_mem_32u &values, const gpu::gpu_mem_32u &buffer1, gpu::gpu_mem_32u &buffer2, unsigned int a1, unsigned int a2)
+void radix_sort_04_scatter(const gpu::WorkSize &workSize, const gpu::gpu_mem_32u &curr_input_buffer, const gpu::gpu_mem_32u &ones_ones_buffer, const gpu::gpu_mem_32u &ones_ones_prefsum, const gpu::gpu_mem_32u &ones_zeros_prefsum, gpu::gpu_mem_32u &curr_output_buffer, unsigned int n)
 {
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);

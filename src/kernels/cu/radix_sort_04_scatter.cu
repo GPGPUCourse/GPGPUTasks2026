@@ -8,25 +8,36 @@
 #include "../defines.h"
 
 __global__ void radix_sort_04_scatter(
-    // это лишь шаблон! смело меняйте аргументы и используемые буфера! можете сделать даже больше кернелов, если это вызовет затруднения - смело спрашивайте в чате
-    // НЕ ПОДСТРАИВАЙТЕСЬ ПОД СИСТЕМУ! СВЕРНИТЕ С РЕЛЬС!! БУНТ!!! АНТИХАЙП!11!!1
-    const unsigned int* buffer1,
-    const unsigned int* buffer2,
-          unsigned int* buffer3,
-    unsigned int a1,
-    unsigned int a2)
+    const unsigned int* curr_input_buffer,
+    const unsigned int* ones_ones_buffer_gpu,
+    const unsigned int* ones_ones_prefsum_gpu,
+    const unsigned int* ones_zeros_prefsum_gpu,
+          unsigned int* curr_output_buffer,
+    unsigned int n)
 {
-    // TODO
+    const unsigned int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (index >= n) {
+        return;
+    }
+
+    const unsigned int zeros_count = ones_zeros_prefsum_gpu[n - 1];
+    if (ones_ones_buffer_gpu[index] == 1) {
+        curr_output_buffer[zeros_count + ones_ones_prefsum_gpu[index] - 1] = curr_input_buffer[index];
+    } else {
+        curr_output_buffer[ones_zeros_prefsum_gpu[index] - 1] = curr_input_buffer[index];
+    }
 }
 
 namespace cuda {
 void radix_sort_04_scatter(const gpu::WorkSize &workSize,
-    const gpu::gpu_mem_32u &buffer1, const gpu::gpu_mem_32u &buffer2, gpu::gpu_mem_32u &buffer3, unsigned int a1, unsigned int a2)
+    const gpu::gpu_mem_32u &curr_input_buffer, const gpu::gpu_mem_32u &ones_ones_buffer, const gpu::gpu_mem_32u &ones_ones_prefsum,
+    const gpu::gpu_mem_32u &ones_zeros_prefsum, gpu::gpu_mem_32u &curr_output_buffer, unsigned int n)
 {
     gpu::Context context;
     rassert(context.type() == gpu::Context::TypeCUDA, 34523543124312, context.type());
     cudaStream_t stream = context.cudaStream();
-    ::radix_sort_04_scatter<<<workSize.cuGridSize(), workSize.cuBlockSize(), 0, stream>>>(buffer1.cuptr(), buffer2.cuptr(), buffer3.cuptr(), a1, a2);
+    ::radix_sort_04_scatter<<<workSize.cuGridSize(), workSize.cuBlockSize(), 0, stream>>>(curr_input_buffer.cuptr(), ones_ones_buffer.cuptr(), ones_ones_prefsum.cuptr(), ones_zeros_prefsum.cuptr(), curr_output_buffer.cuptr(), n);
     CUDA_CHECK_KERNEL(stream);
 }
 } // namespace cuda
