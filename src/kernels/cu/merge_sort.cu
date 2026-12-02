@@ -14,7 +14,43 @@ __global__ void merge_sort(
                    int  n)
 {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    // TODO
+    
+    if (i >= n) {
+        return;
+    }
+
+    int subarray_number = int(i / sorted_k);
+    int binary_search_start = 0;
+    int output_start = 0;
+    bool is_left = (subarray_number % 2 == 0);
+    if (is_left) {
+        binary_search_start = min((subarray_number + 1) * sorted_k, n);
+        output_start = subarray_number * sorted_k;
+    } else {
+        binary_search_start = (subarray_number - 1) * sorted_k;
+        output_start = (subarray_number - 1) * sorted_k;
+    }
+    int binary_search_end = min(binary_search_start + sorted_k, n);
+
+    int goal = input_data[i];
+    int l = binary_search_start - 1;
+    int r = binary_search_end;
+
+    // BINPOISK
+    while (l < r - 1) {
+        int m = (l + r) / 2;
+        int x = input_data[m];
+        if (is_left ? (x < goal) : (x <= goal)) {
+            l = m;
+        } else {
+            r = m;
+        }
+    }
+
+    int binary_search_result = r - binary_search_start;
+
+    output_data[output_start + i % sorted_k + binary_search_result] = input_data[i];
+
 }
 
 namespace cuda {
