@@ -59,6 +59,9 @@ int main()
 		// Попробуйте вместо CL_PLATFORM_NAME передать какое-нибудь случайное число - например 239
 		// Т.к. это некорректный идентификатор параметра платформы - то метод вернет код ошибки
 		// Макрос OCL_SAFE_CALL заметит это, и кинет ошибку с кодом
+
+//		OCL_SAFE_CALL(clGetPlatformInfo(platform, 123, 0, nullptr, &platformNameSize)); // -30 error code
+
 		// Откройте таблицу с кодами ошибок:
 		// libs/clew/CL/cl.h:103
 		// P.S. Быстрый переход к файлу в CLion: Ctrl+Shift+N -> cl.h (или даже с номером строки: cl.h:103) -> Enter
@@ -70,26 +73,66 @@ int main()
 		// TODO 1.2
 		// Аналогично тому, как был запрошен список идентификаторов всех платформ - так и с названием платформы, теперь, когда известна длина названия - его можно запросить:
 		std::vector<unsigned char> platformName(platformNameSize, 0);
+        OCL_SAFE_CALL(clGetPlatformInfo(platform, CL_PLATFORM_NAME, platformNameSize, platformName.data(), 0));
 		// clGetPlatformInfo(...);
 		std::cout << "    Platform name: " << platformName.data() << std::endl;
 
 		// TODO 1.3
 		// Запросите и напечатайте так же в консоль вендора данной платформы
+		size_t platformVendorSize = 0;
+		OCL_SAFE_CALL(clGetPlatformInfo(platform, CL_PLATFORM_VENDOR, 0, nullptr, &platformVendorSize));
 
+		std::vector<unsigned char> platformVendor(platformVendorSize, 0);
+        OCL_SAFE_CALL(clGetPlatformInfo(platform, CL_PLATFORM_VENDOR, platformVendorSize, platformVendor.data(), 0));
+
+		std::cout << "    Platform vendor: " << platformVendor.data() << std::endl;
 		// TODO 2.1
 		// Запросите число доступных устройств данной платформы (аналогично тому, как это было сделано для запроса числа доступных платформ - см. секцию "OpenCL Runtime" -> "Query Devices")
-		cl_uint devicesCount = 0;
+//        cl_uint platformsCount = 0;
+//        OCL_SAFE_CALL(clGetPlatformIDs(0, nullptr, &platformsCount));
+//        std::cout << "Number of OpenCL platforms: " << platformsCount << std::endl;
 
-		for(int deviceIndex = 0; deviceIndex < devicesCount; ++deviceIndex)
-		{
-			// TODO 2.2
-			// Запросите и напечатайте в консоль:
-			// - Название устройства
-			// - Тип устройства (видеокарта/процессор/что-то странное)
-			// - Размер памяти устройства в мегабайтах
-			// - Еще пару или более свойств устройства, которые вам покажутся наиболее интересными
-		}
-	}
+        cl_uint devicesCount = 0;
+        OCL_SAFE_CALL(clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, nullptr, &devicesCount));
+        std::cout << "Number of Devices: " << devicesCount << std::endl;
+
+        for (cl_uint deviceIndex = 0; deviceIndex < devicesCount; ++deviceIndex)
+        {
+            cl_device_id device;
+            OCL_SAFE_CALL(clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, &device, nullptr));
+
+            char deviceName[256] = {0};
+            size_t nameSize = 0;
+            OCL_SAFE_CALL(clGetDeviceInfo(device, CL_DEVICE_NAME, sizeof(deviceName), deviceName, &nameSize));
+            std::cout << "Device name: " << deviceName << std::endl;
+
+            cl_device_type deviceType = 0;
+            OCL_SAFE_CALL(clGetDeviceInfo(device, CL_DEVICE_TYPE, sizeof(deviceType), &deviceType, nullptr));
+            std::cout << "Device type: ";
+            switch (deviceType)
+            {
+                case CL_DEVICE_TYPE_CPU:         std::cout << "CPU";         break;
+                case CL_DEVICE_TYPE_GPU:         std::cout << "GPU";         break;
+                case CL_DEVICE_TYPE_ACCELERATOR: std::cout << "Accelerator"; break;
+                case CL_DEVICE_TYPE_CUSTOM:      std::cout << "Custom";      break;
+                default:                         std::cout << "Unknown";     break;
+            }
+            std::cout << std::endl;
+
+            // --- Global memory size (MB) ---
+            cl_ulong globalMemSize = 0;
+            OCL_SAFE_CALL(clGetDeviceInfo(device, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof(globalMemSize), &globalMemSize, nullptr));
+            std::cout << "Global memory size: " << (globalMemSize / (1024 * 1024)) << " MB" << std::endl;
+
+            // --- Extra properties ---
+
+            // Max compute units
+            cl_uint computeUnits = 0;
+            OCL_SAFE_CALL(clGetDeviceInfo(device, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof(computeUnits), &computeUnits, nullptr));
+            std::cout << "Max compute units: " << computeUnits << std::endl;
+
+        }	
+    }
 
 	return 0;
 }
