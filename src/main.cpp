@@ -93,13 +93,13 @@ int main()
 //        std::cout << "Number of OpenCL platforms: " << platformsCount << std::endl;
 
         cl_uint devicesCount = 0;
-        OCL_SAFE_CALL(clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, nullptr, &devicesCount));
+        OCL_SAFE_CALL(clGetDeviceIDs(platform, CL_DEVICE_TYPE_ALL, 1, nullptr, &devicesCount));
         std::cout << "Number of Devices: " << devicesCount << std::endl;
 
         for (cl_uint deviceIndex = 0; deviceIndex < devicesCount; ++deviceIndex)
         {
             cl_device_id device;
-            OCL_SAFE_CALL(clGetDeviceIDs(platform, CL_DEVICE_TYPE_GPU, 1, &device, nullptr));
+            OCL_SAFE_CALL(clGetDeviceIDs(platform, CL_DEVICE_TYPE_ALL, 1, &device, nullptr));
 
             char deviceName[256] = {0};
             size_t nameSize = 0;
