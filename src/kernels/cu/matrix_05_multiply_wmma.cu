@@ -60,10 +60,12 @@ __global__ void matrix_multiply_wmma(
             // Load a and b tiles into shared memory and cast to half precision
             // ---------------------------------------------------
             // Load a tile into shared memory by all thread block
-            int row = threadIdx.x / WMMA_M;
-            int col = threadIdx.x % WMMA_K;
-            a_half[row][col] = __float2half(a[(row_start + row) * k + (i_start + col)]);
-
+            for (int pos = threadIdx.x; pos < WMMA_M * WMMA_K; pos += blockDim.x) {
+                int row = pos / WMMA_K;
+                int col = pos % WMMA_K;
+                a_half[row][col] = __float2half(a[(row_start + row) * k + (i_start + col)]);
+            }
+            
             // Load b tile into shared memory for this warp
             for (int pos = lane_id; pos < WMMA_K * WMMA_N; pos += WARP_SIZE) {
                 int row = pos / WMMA_N;
