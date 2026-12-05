@@ -9,11 +9,16 @@
 #define WMMA_GROUP_SIZE_Y 1
 #define WMMA_WARPS_PER_BLOCK (WMMA_GROUP_SIZE_X / WARP_SIZE) // 256 / 32 = 8 warps per block
 
+#define WARP_SIZE 32
+
 #define WMMA_M 16
 #define WMMA_N 16
 #define WMMA_K 16
 
-#define WARP_SIZE 32
+#define WMMA_A_BOX_DIM_X (WARP_SIZE / WMMA_K)
+#define WMMA_A_BOX_DIM_Y (WARP_SIZE / WMMA_M)
+#define WMMA_B_BOX_DIM_X (WARP_SIZE / WMMA_N)
+#define WMMA_B_BOX_DIM_Y (WARP_SIZE / WMMA_K)
 
 #define RASSERT_ENABLED 0 // disabled by default, enable for debug by changing 0 to 1, disable before performance evaluation/profiling/commiting
 
