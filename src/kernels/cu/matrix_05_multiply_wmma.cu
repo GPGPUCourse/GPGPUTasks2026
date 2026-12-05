@@ -66,7 +66,7 @@ __global__ void matrix_multiply_wmma(
 
             // Load b tile into shared memory for this warp
             for (int pos = lane_id; pos < WMMA_K * WMMA_N; pos += WARP_SIZE) {
-                int row = pos / WMMA_K;
+                int row = pos / WMMA_N;
                 int col = pos % WMMA_N;
 
                 b_half[warp_id][row][col] = __float2half(b[(i_start + row) * w + (col_start + col)]);

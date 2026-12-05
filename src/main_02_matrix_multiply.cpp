@@ -152,8 +152,8 @@ void run(int argc, char** argv)
                             gpu::WorkSize(
                                 WMMA_GROUP_SIZE_X, 
                                 WMMA_GROUP_SIZE_Y, 
-                                (w / WMMA_M) * WARP_SIZE, 
-                                h / WMMA_N
+                                (w / WMMA_N) * WARP_SIZE, 
+                                h / WMMA_M
                             ), 
                             matrix_a_gpu, 
                             matrix_b_gpu, 
