@@ -27,16 +27,18 @@ __global__ void matrix_multiply_wmma(
     wmma::fragment<wmma::matrix_b, WMMA_M, WMMA_N, WMMA_K, __half, wmma::row_major> b_frag;
     wmma::fragment<wmma::accumulator, WMMA_M, WMMA_N, WMMA_K, float> acc_frag;
     
+    int warp_id = threadIdx.x / WARP_SIZE; // Warp index within the block
+
     // for future casting from float to half within shared memory
-    __shared__ __half a_half[WMMA_M * WMMA_K];
-    __shared__ __half b_half[WMMA_K * WMMA_N];
+    __shared__ __align__(32) __half a_half[WMMA_WARPS_PER_BLOCK][WMMA_M * WMMA_K];
+    __shared__ __align__(32) __half b_half[WMMA_WARPS_PER_BLOCK][WMMA_K * WMMA_N];
 
     // Initialize the output to zero
     wmma::fill_fragment(acc_frag, 0.0f);
 
-    // Compute the tile indices (works because we launch one block per tile)
-    int tile_row = blockIdx.y;
-    int tile_col = blockIdx.x;
+    // Compute the tile indices (works because we launch (BLOCK_SIZE, 1, ...) and 'FULL_X_DIM' % BLOCK_SIZE == 0)
+    int tile_row = blockIdx.y * blockDim.y + threadIdx.y;
+    int tile_col = (blockIdx.x * blockDim.x + threadIdx.x) / WARP_SIZE;
 
     // Compute the starting row and column for this tile
     int row_start = tile_row * WMMA_M;
@@ -56,23 +58,26 @@ __global__ void matrix_multiply_wmma(
             for (int j = 0; j < WMMA_M * WMMA_K; ++j) {
                 int row = j / WMMA_K;
                 int col = j % WMMA_K;
-                a_half[j] = __float2half(a[(row_start + row) * k + (i_start + col)]);
+                a_half[warp_id][j] = __float2half(a[(row_start + row) * k + (i_start + col)]);
             }
             for (int j = 0; j < WMMA_K * WMMA_N; ++j) {
                 int row = j / WMMA_N;
                 int col = j % WMMA_N;
-                b_half[j] = __float2half(b[(i_start + row) * w + (col_start + col)]);
+                b_half[warp_id][j] = __float2half(b[(i_start + row) * w + (col_start + col)]);
             }
 
             // Ensure all threads have finished loading data into shared memory
             __syncwarp();
 
             // Load the casted to 'half' tiles into WMMA fragments
-            wmma::load_matrix_sync(a_frag, a_half, WMMA_K);
-            wmma::load_matrix_sync(b_frag, b_half, WMMA_N);
+            wmma::load_matrix_sync(a_frag, a_half[warp_id], WMMA_K);
+            wmma::load_matrix_sync(b_frag, b_half[warp_id], WMMA_N);
             
             // Perform the matrix multiplication and accumulate the result into acc_frag
             wmma::mma_sync(acc_frag, a_frag, b_frag, acc_frag);
+
+            // Ensure all threads have finished the multiplication before moving to the next tile
+            __syncwarp();
         }
     }
     // =====================================

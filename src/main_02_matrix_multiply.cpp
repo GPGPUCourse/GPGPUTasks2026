@@ -148,7 +148,18 @@ void run(int argc, char** argv)
                     } else if (algorithm == "02 using local memory") {
                         cuda::matrix_multiply_via_local_memory(gpu::WorkSize(GROUP_SIZE_X, GROUP_SIZE_Y, w, h), matrix_a_gpu, matrix_b_gpu, matrix_c_gpu, w, h, k);
                     } else if (algorithm == "03 using WMMA (Tensor Cores) [+Prestige Points]") {
-                        cuda::matrix_multiply_wmma(gpu::WorkSize(32, 1, (w / 16) * 32, h / 16), matrix_a_gpu, matrix_b_gpu, matrix_c_gpu, w, h, k);
+                        cuda::matrix_multiply_wmma(
+                            gpu::WorkSize(
+                                WMMA_GROUP_SIZE_X, 
+                                WMMA_GROUP_SIZE_Y, 
+                                (w / WMMA_M) * WARP_SIZE, 
+                                h / WMMA_N
+                            ), 
+                            matrix_a_gpu, 
+                            matrix_b_gpu, 
+                            matrix_c_gpu, 
+                            w, h, k
+                        );
                     } else {
                         rassert(false, 652345234321, algorithm, algorithm_index);
                     }
