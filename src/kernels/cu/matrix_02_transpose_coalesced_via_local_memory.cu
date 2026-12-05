@@ -14,6 +14,23 @@ __global__ void matrix_transpose_coalesced_via_local_memory(
                              unsigned int h)
 {
     // TODO
+    // Should be GROUP_SIZE_X = 32, GROUP_SIZE_Y = 32
+    __shared__ float tile[GROUP_SIZE_X][GROUP_SIZE_Y];
+    size_t row = blockIdx.y * blockDim.y + threadIdx.y;
+    size_t col = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (row < h && col < w) {
+        tile[threadIdx.y][threadIdx.x ^ threadIdx.y] = matrix[row * w + col];
+    }
+
+    __syncthreads();
+
+    col = blockIdx.y * blockDim.y + threadIdx.x;
+    row = blockIdx.x * blockDim.x + threadIdx.y;
+    
+    if (row < w && col < h) {
+        transposed_matrix[row * h + col] = tile[threadIdx.x][threadIdx.y ^ threadIdx.x];
+    }
 }
 
 namespace cuda {
