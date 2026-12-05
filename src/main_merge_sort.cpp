@@ -35,6 +35,7 @@ void run(int argc, char** argv)
     //          кроме того используемая библиотека поддерживает rassert-проверки (своеобразные инварианты с уникальным числом) на видеокарте для Vulkan
 
     ocl::KernelSource ocl_mergeSort(ocl::getMergeSort());
+    ocl::KernelSource ocl_mergeSortLocal(ocl::getMergeSort(), "merge_sort_local");
 
     avk2::KernelSource vk_mergeSort(avk2::getMergeSort());
 
@@ -99,13 +100,15 @@ void run(int argc, char** argv)
         // Запускаем кернел, с указанием размера рабочего пространства и передачей всех аргументов
         // Если хотите - можете удалить ветвление здесь и оставить только тот код который соответствует вашему выбору API
         if (context.type() == gpu::Context::TypeOpenCL) {
-            current = &input_gpu;
-            gpu::gpu_mem_32u* next = &buffer1_gpu;
-            for (int sorted_k = 1; sorted_k < n; sorted_k *= 2) {
-                ocl_mergeSort.exec(gpu::WorkSize(GROUP_SIZE, n), *current, *next, sorted_k, n);
+            ocl_mergeSortLocal.execAsynchronized(gpu::WorkSize(GROUP_SIZE, (size_t(n) + 3) / 4), input_gpu, buffer1_gpu, n);
+            current = &buffer1_gpu;
+            gpu::gpu_mem_32u* next = &buffer_output_gpu;
+            for (int sorted_k = 4 * GROUP_SIZE; sorted_k < n; sorted_k *= 2) {
+                ocl_mergeSort.execAsynchronized(gpu::WorkSize(GROUP_SIZE, n), *current, *next, sorted_k, n);
                 current = next;
                 next = next == &buffer1_gpu ? &buffer_output_gpu : &buffer1_gpu;
             }
+            OCL_SAFE_CALL(clFinish(context.cl()->queue()));
         } else if (context.type() == gpu::Context::TypeCUDA) {
             // TODO
             throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
