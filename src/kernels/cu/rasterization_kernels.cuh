@@ -32,7 +32,6 @@ void launch_prepare_screen_triangles(
     const unsigned int nfaces,
     const int width,
     const int height,
-    const int direct_max_pixels,
     const cudaStream_t stream);
 
 void launch_count_tile_triangles(
@@ -45,7 +44,6 @@ void launch_count_tile_triangles(
     const unsigned int total_triangles,
     const int tiles_x,
     const int tiles_y,
-    const int tile_span_shift,
     const cudaStream_t stream);
 
 void launch_rasterize_tiles(
