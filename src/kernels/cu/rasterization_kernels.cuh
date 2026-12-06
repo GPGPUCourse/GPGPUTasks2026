@@ -44,6 +44,8 @@ void launch_count_tile_triangles(
     const unsigned int total_triangles,
     const int tiles_x,
     const int tiles_y,
+    const int width,
+    const int height,
     const cudaStream_t stream);
 
 void launch_rasterize_tiles(

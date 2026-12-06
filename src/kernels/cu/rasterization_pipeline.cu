@@ -58,7 +58,7 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
         false, triangle_work_size,
         triangles.cuptr(), tile_counts.cuptr(),
         nullptr, nullptr,
-        total_triangles, tiles_x, tiles_y, stream);
+        total_triangles, tiles_x, tiles_y, width, height, stream);
 
     const gpu::gpu_mem_32u tile_offsets(size_t(tile_count) + 1);
 
@@ -79,7 +79,7 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
         true, triangle_work_size,
         triangles.cuptr(), tile_counts.cuptr(),
         tile_offsets.cuptr(), tile_triangle_ids.cuptr(),
-        total_triangles, tiles_x, tiles_y, stream);
+        total_triangles, tiles_x, tiles_y, width, height, stream);
 
     const gpu::WorkSize raster_work_size(
         TILE_SIZE, TILE_SIZE, width, height);
