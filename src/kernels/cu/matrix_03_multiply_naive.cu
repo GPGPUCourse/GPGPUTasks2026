@@ -16,6 +16,16 @@ __global__ void matrix_multiply_naive(
                        unsigned int k)
 {
     // TODO
+    size_t row = blockIdx.y * blockDim.y + threadIdx.y;
+    size_t col = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (row < h && col < w) {
+        float sum = 0.0f;
+        for (size_t i = 0; i < k; ++i) {
+            sum += a[row * k + i] * b[i * w + col];
+        }
+        c[row * w + col] = sum;
+    }
 }
 
 namespace cuda {

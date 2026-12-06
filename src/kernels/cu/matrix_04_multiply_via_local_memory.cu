@@ -16,6 +16,39 @@ __global__ void matrix_multiply_via_local_memory(
                        unsigned int k)
 {
     // TODO
+    __shared__ float tile_a[GROUP_SIZE_Y][GROUP_SIZE_X];
+    __shared__ float tile_b[GROUP_SIZE_Y][GROUP_SIZE_X];
+
+    size_t row = blockIdx.y * blockDim.y + threadIdx.y;
+    size_t col = blockIdx.x * blockDim.x + threadIdx.x;
+
+    float sum = 0.0f;
+    for (int i = 0; i < k / GROUP_SIZE_X; ++i) {
+        if (row < h && col < w) {
+            tile_a[threadIdx.y][threadIdx.x] = a[row * k + i * GROUP_SIZE_X + threadIdx.x];
+            // was before
+            // tile_b[threadIdx.y][threadIdx.x] = b[(i * GROUP_SIZE_Y + threadIdx.y) * w + col];
+            // now with transposition to avoid bank conflicts
+            tile_b[threadIdx.y][threadIdx.x ^ threadIdx.y] = b[(i * GROUP_SIZE_Y + threadIdx.y) * w + col];
+        }
+    
+        __syncthreads();
+
+        if (row < h && col < w) {
+            for (int j = 0; j < GROUP_SIZE_X; ++j) {
+                // was before
+                // sum += tile_a[threadIdx.y][j] * tile_b[j][threadIdx.x];
+                // now with transposition to avoid bank conflicts
+                sum += tile_a[threadIdx.y][j] * tile_b[j][threadIdx.x ^ j];
+            }
+        }
+
+        __syncthreads();
+    }
+
+    if (row < h && col < w) {
+        c[row * w + col] = sum;
+    }
 }
 
 namespace cuda {
