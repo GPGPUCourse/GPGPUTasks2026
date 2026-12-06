@@ -24,8 +24,6 @@ __device__ int firstPixel(const int coordinate)
     return (coordinate + SUBPIXEL / 2 - 1) / SUBPIXEL;
 }
 
-constexpr int DIRECT_MAX_PIXELS = 16;
-
 struct PixelBounds {
     int begin_x, begin_y;
     int end_x, end_y;
@@ -55,6 +53,7 @@ template <bool WRITE>
 __device__ unsigned int prepareTriangles(
     const float3 a, const float3 b, const float3 c,
     const ProjectionGPU& projection, const int width, const int height,
+    const int direct_max_pixels,
     ScreenTriangle* const __restrict__ output, uint64_t* const __restrict__ framebuffer)
 {
     float4 polygon[9];
@@ -91,7 +90,7 @@ __device__ unsigned int prepareTriangles(
         if (pixel_width == 0 || pixel_height == 0)
             continue;
 
-        const bool small = int64_t(pixel_width) * pixel_height <= DIRECT_MAX_PIXELS;
+        const bool small = int64_t(pixel_width) * pixel_height <= direct_max_pixels;
         if constexpr (WRITE) {
             if (small)
                 continue;
@@ -146,7 +145,8 @@ __global__ void prepare_screen_triangles(
     const __grid_constant__ ProjectionGPU projection,
     const unsigned int nfaces,
     const int width,
-    const int height)
+    const int height,
+    const int direct_max_pixels)
 {
     const unsigned int face_id = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -167,7 +167,7 @@ __global__ void prepare_screen_triangles(
 
     ScreenTriangle* const output = WRITE ? triangles + offset : nullptr;
     const unsigned int count = prepareTriangles<WRITE>(
-        a, b, c, projection, width, height, output, framebuffer);
+        a, b, c, projection, width, height, direct_max_pixels, output, framebuffer);
 
     if constexpr (!WRITE)
         triangle_counts[face_id] = count;
@@ -190,18 +190,19 @@ void launch_prepare_screen_triangles(
     const unsigned int nfaces,
     const int width,
     const int height,
+    const int direct_max_pixels,
     const cudaStream_t stream)
 {
     if (write) {
         ::prepare_screen_triangles<true><<<
             work_size.cuGridSize(), work_size.cuBlockSize(), 0, stream>>>(
             vertices, faces, triangle_counts, triangle_offsets, triangles, framebuffer,
-            projection, nfaces, width, height);
+            projection, nfaces, width, height, direct_max_pixels);
     } else {
         ::prepare_screen_triangles<false><<<
             work_size.cuGridSize(), work_size.cuBlockSize(), 0, stream>>>(
             vertices, faces, triangle_counts, triangle_offsets, triangles, framebuffer,
-            projection, nfaces, width, height);
+            projection, nfaces, width, height, direct_max_pixels);
     }
 
     CUDA_CHECK_KERNEL(stream);

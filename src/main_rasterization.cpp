@@ -34,6 +34,24 @@ size_t countDiffs(const TypedImage<T> &a, const TypedImage<T> &b, T threshold) {
     return count;
 }
 
+static image8u unpackNormals(
+    const std::vector<uint64_t>& packed, const size_t width, const size_t height,
+    const uint64_t no_fragment)
+{
+    image8u normals(width, height, 3);
+    for (size_t y = 0; y < height; ++y) {
+        auto* const row = normals.ptr(y);
+        for (size_t x = 0; x < width; ++x) {
+            const uint64_t fragment = packed[y * width + x];
+            const uint32_t color = fragment == no_fragment ? 0u : static_cast<uint32_t>(fragment);
+            row[3 * x + 0] = color & 255u;
+            row[3 * x + 1] = (color >> 8) & 255u;
+            row[3 * x + 2] = (color >> 16) & 255u;
+        }
+    }
+    return normals;
+}
+
 void run(int argc, char** argv)
 {
     // chooseGPUVkDevices:
@@ -78,6 +96,27 @@ void run(int argc, char** argv)
     std::vector<double> cpu_rasterization_times_ms;
     std::vector<double> hw_vulkan_rasterization_times_ms;
     std::vector<double> sw_gpu_rasterization_times_ms;
+
+#ifdef CUDA_SUPPORT
+    constexpr int direct_max_pixels = 16;
+    constexpr int sweep_iterations = 9;
+    struct RasterizationVariant {
+        const char* name;
+        int tile_size;
+        int direct_limit;
+        std::vector<double> medians_ms;
+    };
+    RasterizationVariant variants[] = {
+        { "bresenham", 0, 0, {} },
+        { "tile16_direct0", TILE_SIZE, 0, {} },
+        { "tile8_direct16", 8, direct_max_pixels, {} },
+        { "tile16_direct16", TILE_SIZE, direct_max_pixels, {} },
+        { "tile32_direct16", 32, direct_max_pixels, {} },
+        { "tile16_direct64", TILE_SIZE, 64, {} },
+        { "tile16_direct256", TILE_SIZE, 256, {} },
+        { "tile8_direct64", 8, 64, {} },
+    };
+#endif
 
     for (std::string scene_path: scenes) {
         std::cout << "____________________________________________________________________________________________" << std::endl;
@@ -304,7 +343,8 @@ void run(int argc, char** argv)
                 } else if (sw_context.type() == gpu::Context::TypeCUDA) {
                     timer t;
                     cuda::sw_rasterize_normals(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu,
-                                               projection, nfaces, params.width, params.height);
+                                               projection, nfaces, params.width, params.height,
+                                               TILE_SIZE, direct_max_pixels);
                     render_times.push_back(1000.0 * t.elapsed());
 #endif
                 } else {
@@ -320,17 +360,7 @@ void run(int argc, char** argv)
             const auto packed = framebuffer_normals_gpu.readVector();
             const double pcie_reading_time = pcie_reading_t.elapsed();
 
-            image8u gpu_framebuffer_normals(width, height, 3);
-            for (size_t y = 0; y < height; ++y) {
-                auto *row = gpu_framebuffer_normals.ptr(y);
-                for (size_t x = 0; x < width; ++x) {
-                    const auto fragment = packed[y * width + x];
-                    const uint32_t color = fragment == no_fragment ? 0u : static_cast<uint32_t>(fragment);
-                    row[3 * x + 0] = color & 255u;
-                    row[3 * x + 1] = (color >> 8) & 255u;
-                    row[3 * x + 2] = (color >> 16) & 255u;
-                }
-            }
+            const image8u gpu_framebuffer_normals = unpackNormals(packed, width, height, no_fragment);
 
             timer images_saving_t;
             debug_io::dumpImage(results_dir + "/normals_sw_" + sw_context_name + ".bmp", gpu_framebuffer_normals);
@@ -353,6 +383,37 @@ void run(int argc, char** argv)
                       << to_percent(rasterization_time, sw_total_time) << " rasterization + "
                       << to_percent(checks_time, sw_total_time) << " checks + "
                       << to_percent(others_time, sw_total_time) << " others" << std::endl;
+
+#ifdef CUDA_SUPPORT
+            if (sw_context.type() == gpu::Context::TypeCUDA) {
+                for (auto& variant : variants) {
+                    std::vector<double> variant_times;
+                    variant_times.reserve(sweep_iterations);
+                    for (int iter = -1; iter < sweep_iterations; ++iter) {
+                        framebuffer_normals_gpu.fill(no_fragment);
+                        timer t;
+                        cuda::sw_rasterize_normals(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu,
+                            projection, nfaces, params.width, params.height, variant.tile_size, variant.direct_limit);
+                        const double elapsed_ms = 1000.0 * t.elapsed();
+                        if (iter >= 0)
+                            variant_times.push_back(elapsed_ms);
+                    }
+
+                    const auto candidate = framebuffer_normals_gpu.readVector();
+                    const auto candidate_normals = unpackNormals(candidate, width, height, no_fragment);
+                    const size_t errors = countDiffs(cpu_framebuffer_normals, candidate_normals, normal_threshold);
+                    const double median_ms = stats::median(variant_times);
+                    variant.medians_ms.push_back(median_ms);
+                    std::cout << "[CUDA sweep] " << scene_name << " " << variant.name << ": "
+                              << stats::valuesStatsLine(variant_times) << " ms, "
+                              << errors << " differing pixels vs CPU" << std::endl;
+
+                    rassert(errors <= max_normal_errors, 409042125, variant.name, errors, max_normal_errors);
+                    if (variant.tile_size > 0)
+                        rassert(candidate == packed, 409042126, variant.name);
+                }
+            }
+#endif
         }
     }
 
@@ -364,6 +425,16 @@ void run(int argc, char** argv)
     std::cout << "Total [SW GPGPU]  rasterization avg time: " << stats::avg(sw_gpu_rasterization_times_ms)
               << " ms (all " << stats::vectorToString(sw_gpu_rasterization_times_ms) << ")" << std::endl;
     std::cout << "HW->SW slowdown: x" << stats::avg(sw_gpu_rasterization_times_ms) / stats::avg(hw_vulkan_rasterization_times_ms) << std::endl;
+
+#ifdef CUDA_SUPPORT
+    for (const auto& variant : variants) {
+        if (variant.medians_ms.empty())
+            continue;
+        std::cout << "[CUDA sweep total] " << variant.name << ": "
+                  << stats::avg(variant.medians_ms) << " ms (all "
+                  << stats::vectorToString(variant.medians_ms) << ")" << std::endl;
+    }
+#endif
 }
 
 int main(int argc, char** argv)

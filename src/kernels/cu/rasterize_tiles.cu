@@ -1,4 +1,3 @@
-#include "../defines.h"
 #include "rasterization_helpers.cuh"
 #include "rasterization_types.cuh"
 #include <cuda_runtime.h>
@@ -20,8 +19,8 @@ __global__ void rasterize_tiles(
     const int width,
     const int height)
 {
-    const int x = blockIdx.x * TILE_SIZE + threadIdx.x;
-    const int y = blockIdx.y * TILE_SIZE + threadIdx.y;
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
 
     if (x >= width || y >= height)
         return;
