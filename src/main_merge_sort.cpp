@@ -100,10 +100,10 @@ void run(int argc, char** argv)
         // Запускаем кернел, с указанием размера рабочего пространства и передачей всех аргументов
         // Если хотите - можете удалить ветвление здесь и оставить только тот код который соответствует вашему выбору API
         if (context.type() == gpu::Context::TypeOpenCL) {
-            ocl_mergeSortLocal.execAsynchronized(gpu::WorkSize(GROUP_SIZE, (size_t(n) + 7) / 8), input_gpu, buffer1_gpu, n);
+            ocl_mergeSortLocal.execAsynchronized(gpu::WorkSize(GROUP_SIZE, (size_t(n) + 15) / 16), input_gpu, buffer1_gpu, n);
             current = &buffer1_gpu;
             gpu::gpu_mem_32u* next = &buffer_output_gpu;
-            for (int sorted_k = 8 * GROUP_SIZE; sorted_k < n; sorted_k *= 2) {
+            for (int sorted_k = 16 * GROUP_SIZE; sorted_k < n; sorted_k *= 2) {
                 ocl_mergeSort.execAsynchronized(gpu::WorkSize(GROUP_SIZE, n), *current, *next, sorted_k, n);
                 current = next;
                 next = next == &buffer1_gpu ? &buffer_output_gpu : &buffer1_gpu;
