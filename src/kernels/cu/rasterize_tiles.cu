@@ -9,11 +9,10 @@
 namespace {
 
 using cuda::rasterization::clamp01;
+using cuda::rasterization::insideEdge;
 using cuda::rasterization::ScreenTriangle;
 using cuda::rasterization::ScreenVertex;
 using cuda::rasterization::SUBPIXEL;
-using cuda::rasterization::insideEdge;
-
 
 __global__ void rasterize_tiles(
     const ScreenTriangle* const triangles,
@@ -42,6 +41,10 @@ __global__ void rasterize_tiles(
     for (unsigned int j = begin; j < end; ++j) {
         const unsigned int triangle_id = tile_triangle_ids[j];
         const ScreenTriangle& triangle = triangles[triangle_id];
+
+        if (px < triangle.min_x || px > triangle.max_x
+            || py < triangle.min_y || py > triangle.max_y)
+            continue;
 
         if (!insideEdge(triangle.a, triangle.b, px, py)
             || !insideEdge(triangle.b, triangle.c, px, py)

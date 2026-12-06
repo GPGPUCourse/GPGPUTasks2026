@@ -52,14 +52,27 @@ __device__ bool prepareScreenTriangle(
     const int pixel_x = firstPixel(min_x);
     const int pixel_y = firstPixel(min_y);
 
-    if (firstPixel(max_x) == pixel_x + 1
-        && firstPixel(max_y) == pixel_y + 1) {
-        const int px = pixel_x * SUBPIXEL + SUBPIXEL / 2;
-        const int py = pixel_y * SUBPIXEL + SUBPIXEL / 2;
+    const int end_x = firstPixel(max_x);
+    const int end_y = firstPixel(max_y);
 
-        if (!insideEdge(a, b, px, py)
-            || !insideEdge(b, c, px, py)
-            || !insideEdge(c, a, px, py))
+    const int candidate_count = (end_x - pixel_x) * (end_y - pixel_y);
+
+    if (candidate_count <= 2) {
+        bool covered = false;
+
+        for (int y = pixel_y; y < end_y; ++y) {
+            for (int x = pixel_x; x < end_x; ++x) {
+                const int px = x * SUBPIXEL + SUBPIXEL / 2;
+                const int py = y * SUBPIXEL + SUBPIXEL / 2;
+
+                covered = covered
+                    || (insideEdge(a, b, px, py)
+                        && insideEdge(b, c, px, py)
+                        && insideEdge(c, a, px, py));
+            }
+        }
+
+        if (!covered)
             return false;
     }
 
@@ -71,7 +84,10 @@ __device__ bool prepareScreenTriangle(
                            - (c.x - a.x) * (b.z - a.z))
         / float(area);
 
-    result = { a, b, c, dzdx, dzdy, color };
+    result = {
+        a, b, c, dzdx, dzdy, color,
+        min_x, min_y, max_x, max_y
+    };
     return true;
 }
 
@@ -134,6 +150,11 @@ __global__ void prepare_screen_triangles(
 
     if (face_id >= nfaces)
         return;
+
+    if constexpr (WRITE) {
+        if (triangle_offsets[face_id] == triangle_offsets[face_id + 1])
+            return;
+    }
 
     const uint3 face = loadFace(faces, face_id);
 
