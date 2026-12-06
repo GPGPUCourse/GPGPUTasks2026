@@ -7,11 +7,14 @@
 #endif
 #pragma OPENCL FP_CONTRACT OFF
 
+#include "../defines.h"
 #include "../shared_structs/projection_gpu_shared.h"
 #include "mesh_helpers.cl"
 
 #define SUBPIXEL 256
 #define HALF_PIXEL (SUBPIXEL / 2)
+#define CLIP_PLANE_COUNT 6
+#define TRIANGLE_OUTSIDE_FRUSTUM (1u << CLIP_PLANE_COUNT)
 
 typedef struct {
     int x;
@@ -316,6 +319,28 @@ static inline float4 clipIntersection(float4 a, float4 b, float da, float db)
     return fma((float4)(da / (da - db)), b - a, a);
 }
 
+static inline uint triangleClipMask(
+    float4 first_vertex,
+    float4 second_vertex,
+    float4 third_vertex)
+{
+    uint clip_mask = 0;
+    for (int plane = 0; plane < CLIP_PLANE_COUNT; ++plane) {
+        const bool first_outside = planeDistance(first_vertex, plane) < 0.0f;
+        const bool second_outside = planeDistance(second_vertex, plane) < 0.0f;
+        const bool third_outside = planeDistance(third_vertex, plane) < 0.0f;
+
+        if (first_outside && second_outside && third_outside) {
+            return TRIANGLE_OUTSIDE_FRUSTUM;
+        }
+        if (first_outside || second_outside || third_outside) {
+            clip_mask |= 1u << plane;
+        }
+    }
+
+    return clip_mask;
+}
+
 static inline void rasterizeTriangle(
     float4 a,
     float4 b,
@@ -325,21 +350,12 @@ static inline void rasterizeTriangle(
     uint color,
     Framebuffer framebuffer)
 {
-    uint clipMask = 0;
-    for (int plane = 0; plane < 6; ++plane) {
-        bool ca = planeDistance(a, plane) < 0.0f;
-        bool cb = planeDistance(b, plane) < 0.0f;
-        bool cc = planeDistance(c, plane) < 0.0f;
-
-        if (ca && cb && cc) {
-            return;
-        }
-        if (ca || cb || cc) {
-            clipMask |= 1u << plane;
-        }
+    const uint clip_mask = triangleClipMask(a, b, c);
+    if (clip_mask == TRIANGLE_OUTSIDE_FRUSTUM) {
+        return;
     }
 
-    if (!clipMask) {
+    if (clip_mask == 0) {
         rasterizeScreenTriangle(
             toScreen(a, width, height),
             toScreen(b, width, height),
@@ -355,8 +371,8 @@ static inline void rasterizeTriangle(
     float4 polygons[2][9] = {{a, b, c}};
     int input = 0, size = 3;
 
-    for (int plane = 0; plane < 6; ++plane) {
-        if (!(clipMask & (1u << plane))) {
+    for (int plane = 0; plane < CLIP_PLANE_COUNT; ++plane) {
+        if (!(clip_mask & (1u << plane))) {
             continue;
         }
 
@@ -443,4 +459,90 @@ __kernel void sw_rasterize_normals(
         height,
         color,
         framebuffer);
+}
+
+__kernel void bin_rasterize_triangles(
+    __global const float *vertices,
+    __global const uint *faces,
+    ProjectionGPU projection,
+    uint face_count,
+    int width,
+    int height,
+    __global uint *tile_write_heads,
+    __global uint *triangle_ids,
+    uint write_triangle_ids)
+{
+    const size_t face_index = get_global_id(0);
+    if (face_index >= face_count) {
+        return;
+    }
+
+    const uint3 face = loadFace(faces, (uint)face_index);
+
+    const float4 first_vertex = project(
+        projection,
+        loadVertex(vertices, face.x));
+    const float4 second_vertex = project(
+        projection,
+        loadVertex(vertices, face.y));
+    const float4 third_vertex = project(
+        projection, 
+        loadVertex(vertices, face.z));
+
+    const bool is_fully_inside = triangleClipMask(
+        first_vertex,
+        second_vertex,
+        third_vertex) == 0;
+
+    if (!is_fully_inside) {
+        return;
+    }
+
+    ScreenTriangle triangle;
+    const bool has_area = prepareScreenTriangle(
+        toScreen(first_vertex, width, height),
+        toScreen(second_vertex, width, height),
+        toScreen(third_vertex, width, height),
+        width,
+        height,
+        &triangle);
+
+    if (!has_area) {
+        return;
+    }
+
+    const int column_count = triangle.end_column - triangle.first_column;
+    const int row_count = triangle.end_row - triangle.first_row;
+
+    const bool use_tiles = column_count > 0 && row_count > 0 &&
+        (size_t)column_count * row_count > RASTER_TILE_MIN_PIXELS;
+
+    if (!use_tiles) {
+        return;
+    }
+
+    const size_t tile_columns = ((size_t)width + RASTER_TILE_SIZE - 1) / RASTER_TILE_SIZE;
+    const int first_tile_column = triangle.first_column / RASTER_TILE_SIZE;
+    const int last_tile_column = (triangle.end_column - 1) / RASTER_TILE_SIZE;
+    const int first_tile_row = triangle.first_row / RASTER_TILE_SIZE;
+    const int last_tile_row = (triangle.end_row - 1) / RASTER_TILE_SIZE;
+
+    for (
+        int tile_row = first_tile_row;
+        tile_row <= last_tile_row;
+        ++tile_row)
+    {
+        for (
+            int tile_column = first_tile_column;
+            tile_column <= last_tile_column;
+            ++tile_column)
+        {
+            const size_t tile_index = (size_t)tile_row * tile_columns + tile_column;
+            const uint offset = atomic_inc(&tile_write_heads[tile_index]);
+
+            if (write_triangle_ids != 0) {
+                triangle_ids[offset] = (uint)face_index;
+            }
+        }
+    }
 }
