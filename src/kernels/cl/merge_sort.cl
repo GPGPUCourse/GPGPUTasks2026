@@ -6,17 +6,17 @@
 #include "../defines.h"
 
 __attribute__((reqd_work_group_size(GROUP_SIZE, 1, 1)))
-__kernel void merge_sort_local(__global const uint* input_data, __global uint* output_data, int n)
+__kernel void merge_sort_local(__global const uint* restrict input_data, __global uint* restrict output_data, int n)
 {
     const uint lid = get_local_id(0);
-    const uint offset = get_group_id(0) * (4 * GROUP_SIZE);
-    __local uint buffer[4 * GROUP_SIZE];
-    for (uint i = lid; i < 4 * GROUP_SIZE; i += GROUP_SIZE)
+    const uint offset = get_group_id(0) * (8 * GROUP_SIZE);
+    __local uint buffer[8 * GROUP_SIZE];
+    for (uint i = lid; i < 8 * GROUP_SIZE; i += GROUP_SIZE)
         buffer[i] = offset + i < n ? input_data[offset + i] : 0xffffffffu;
     barrier(CLK_LOCAL_MEM_FENCE);
-    for (uint width = 2; width <= 4 * GROUP_SIZE; width *= 2) {
+    for (uint width = 2; width <= 8 * GROUP_SIZE; width *= 2) {
         for (uint step = width / 2; step > 0; step /= 2) {
-            for (uint p = lid; p < 2 * GROUP_SIZE; p += GROUP_SIZE) {
+            for (uint p = lid; p < 4 * GROUP_SIZE; p += GROUP_SIZE) {
                 uint i = (p & (step - 1)) | ((p & ~(step - 1)) << 1);
                 uint j = i + step;
                 uint lo = min(buffer[i], buffer[j]);
@@ -27,15 +27,15 @@ __kernel void merge_sort_local(__global const uint* input_data, __global uint* o
             barrier(CLK_LOCAL_MEM_FENCE);
         }
     }
-    for (uint i = lid; i < 4 * GROUP_SIZE; i += GROUP_SIZE)
+    for (uint i = lid; i < 8 * GROUP_SIZE; i += GROUP_SIZE)
         if (offset + i < n)
             output_data[offset + i] = buffer[i];
 }
 
 __attribute__((reqd_work_group_size(GROUP_SIZE, 1, 1)))
 __kernel void merge_sort(
-    __global const uint* input_data,
-    __global       uint* output_data,
+    __global const uint* restrict input_data,
+    __global       uint* restrict output_data,
                    int  sorted_k,
                    int  n)
 {
