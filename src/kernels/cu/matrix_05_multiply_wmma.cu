@@ -40,7 +40,7 @@ __global__ void matrix_multiply_wmma(
     // size should be 32 x 32
     __shared__ __align__(WARP_SIZE) __half a_half[A_BOX_HEIGHT * A_BOX_WIDTH];
     // size should be 32 x 32 x WMMA_WARPS_PER_BLOCK
-    __shared__ __align__(WARP_SIZE) __half b_half[WMMA_WARPS_PER_BLOCK][B_BOX_HEIGHT][B_BOX_WIDTH];
+    __shared__ __align__(WARP_SIZE) __half b_half[WMMA_WARPS_PER_BLOCK][B_BOX_HEIGHT * B_BOX_WIDTH];
 
     // Initialize the outputs to zero
     #pragma unroll
@@ -96,10 +96,19 @@ __global__ void matrix_multiply_wmma(
 
             // Load b tile into shared memory for this warp
             for (int pos = lane_id; pos < B_BOX_SIZE; pos += WARP_SIZE) {
-                int row = pos / B_BOX_WIDTH;
-                int col = pos % B_BOX_WIDTH;
+                const int row = pos / B_BOX_WIDTH;
+                const int col = pos % B_BOX_WIDTH;
 
-                b_half[warp_id][row][col] = __float2half(b[(i_start + row) * w + (col_start + col)]);
+                const int box_row_by_frags = row / WMMA_K;
+                const int box_col_by_frags = col / WMMA_N; 
+                
+                const int frag_row = row % WMMA_K;
+                const int frag_col = col % WMMA_N;
+
+                const int prev_frags_total = box_row_by_frags * B_BOX_WIDTH * WMMA_K + box_col_by_frags * B_FRAG_SIZE;
+                const int offset = prev_frags_total + frag_row * WMMA_N + frag_col;
+
+                b_half[warp_id][offset] = __float2half(b[(i_start + row) * w + (col_start + col)]);
             }
             // ---------------------------------------------------
 
@@ -133,11 +142,10 @@ __global__ void matrix_multiply_wmma(
 
                         if (!b_frag_loaded[l][j]) {
                             // calculate b_half offsets
-                            const int row_offset = l * WMMA_K;
-                            const int col_offset = j * WMMA_N;
+                            const int offset = (l * WMMA_B_BOX_DIM_X + j) * B_FRAG_SIZE;
 
                             // Load the casted to 'half' A box tile into WMMA fragments
-                            wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][row_offset][col_offset], B_BOX_WIDTH);
+                            wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][offset], WMMA_N);
 
                             // mark as loaded
                             b_frag_loaded[l][j] = true;
