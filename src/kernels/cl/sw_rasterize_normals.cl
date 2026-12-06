@@ -66,23 +66,16 @@ static inline bool insideEdge(int2 a, int2 b, int2 p)
     return value > 0 || (value == 0 && top_left);
 }
 
-static inline bool coversPixel(int2 a, int2 b, int2 c, int2 p)
-{
-    const long area = edge(a, b, c);
-    if (area == 0) {
-        return false;
-    }
-    if (area < 0) {
-        const int2 temp = b;
-        b = c;
-        c = temp;
-    }
-    return insideEdge(a, b, p) && insideEdge(b, c, p) && insideEdge(c, a, p);
-}
+typedef struct {
+    int2 a, b, c;
+    float z, dzdx, dzdy;
+} RasterTriangle;
 
-static inline float depthAtPixel(ScreenVertex a, ScreenVertex b, ScreenVertex c, int2 pixel_center)
+static inline bool prepareRasterTriangle(ScreenVertex a, ScreenVertex b, ScreenVertex c,
+                                         __local RasterTriangle *triangle)
 {
     long area = edge((int2)(a.x, a.y), (int2)(b.x, b.y), (int2)(c.x, c.y));
+    if (area == 0) return false;
     if (area < 0) {
         const ScreenVertex temp = b;
         b = c;
@@ -92,9 +85,8 @@ static inline float depthAtPixel(ScreenVertex a, ScreenVertex b, ScreenVertex c,
 
     const float dzdx = ((b.z - a.z) * (c.y - a.y) - (c.z - a.z) * (b.y - a.y)) / (float)area;
     const float dzdy = ((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) / (float)area;
-    const float row_depth = fma(dzdy, (float)(pixel_center.y - a.y), a.z);
-    const float depth = fma(dzdx, (float)(pixel_center.x - a.x), row_depth);
-    return depth > 0.0f ? fmin(1.0f, depth) : 0.0f;
+    *triangle = (RasterTriangle){(int2)(a.x, a.y), (int2)(b.x, b.y), (int2)(c.x, c.y), a.z, dzdx, dzdy};
+    return true;
 }
 
 // Bresenham: represent the intersection as a quotient and a remainder, then
@@ -124,34 +116,51 @@ static inline uint shadeFragment(float3 v0, float3 v1, float3 v2)
     return c.x | (c.y << 8) | (c.z << 16);
 }
 
+static inline bool tileMayCoverEdge(int2 a, int2 b, int2 low, int2 high)
+{
+    const int2 corner = (int2)(b.y < a.y ? high.x : low.x, b.x > a.x ? high.y : low.y);
+    return insideEdge(a, b, corner);
+}
+
 static inline void binScreenTriangle(ScreenVertex a, ScreenVertex b, ScreenVertex c,
                                      int width, int height, uint face_id,
                                      __global uint *tile_counts,
                                      __global const ulong *tile_offsets,
                                      __global uint *triangle_ids)
 {
-    int min_x = min(min(a.x, b.x), c.x);
-    int max_x = max(max(a.x, b.x), c.x);
-    int min_y = min(min(a.y, b.y), c.y);
-    int max_y = max(max(a.y, b.y), c.y);
+    const int2 min_point = (int2)(min(min(a.x, b.x), c.x), min(min(a.y, b.y), c.y));
+    const int2 max_point = (int2)(max(max(a.x, b.x), c.x), max(max(a.y, b.y), c.y));
+    const int2 first_pixel = (int2)(firstRow(min_point.x), firstRow(min_point.y));
+    const int2 last_pixel = min((int2)(width - 1, height - 1), (max_point + HALF_PIXEL) / SUBPIXEL - 1);
+    if (any(first_pixel > last_pixel)) return;
 
-    int tiles_x = (width + 7) / 8;
-    int first_tile_x = min_x / (8 * SUBPIXEL);
-    int last_tile_x = min(max_x / (8 * SUBPIXEL), tiles_x - 1);
-
-    int tiles_y = (height + 7) / 8;
-    int first_tile_y = min_y / (8 * SUBPIXEL);
-    int last_tile_y = min(max_y / (8 * SUBPIXEL), tiles_y - 1);
-
-    long area = (long)(b.x - a.x) * (c.y - a.y) - (long)(b.y - a.y) * (c.x - a.x);
+    const int2 pa = (int2)(a.x, a.y);
+    int2 pb = (int2)(b.x, b.y);
+    int2 pc = (int2)(c.x, c.y);
+    const long area = edge(pa, pb, pc);
     if (area == 0) return;
+    if (area < 0) {
+        const int2 temp = pb;
+        pb = pc;
+        pc = temp;
+    }
 
-    for (int tile_y = first_tile_y; tile_y <= last_tile_y; ++tile_y) {
-        for (int tile_x = first_tile_x; tile_x <= last_tile_x; ++tile_x) {
-            int tile_id = tile_y * tiles_x + tile_x;
-            uint slot = atomic_inc(&tile_counts[tile_id]);
-            if (triangle_ids) {
-                triangle_ids[tile_offsets[tile_id] + slot] = face_id;
+    const int tiles_x = (width + 7) / 8;
+    const int2 first_tile = first_pixel / 8;
+    const int2 last_tile = last_pixel / 8;
+    for (int tile_y = first_tile.y; tile_y <= last_tile.y; ++tile_y) {
+        for (int tile_x = first_tile.x; tile_x <= last_tile.x; ++tile_x) {
+            const int2 tile_origin = (int2)(tile_x, tile_y) * 8;
+            const int2 low = max(first_pixel, tile_origin) * SUBPIXEL + HALF_PIXEL;
+            const int2 high = min(last_pixel, tile_origin + 7) * SUBPIXEL + HALF_PIXEL;
+            if (tileMayCoverEdge(pa, pb, low, high) &&
+                tileMayCoverEdge(pb, pc, low, high) &&
+                tileMayCoverEdge(pc, pa, low, high)) {
+                const int tile_id = tile_y * tiles_x + tile_x;
+                const uint slot = atomic_inc(&tile_counts[tile_id]);
+                if (triangle_ids) {
+                    triangle_ids[tile_offsets[tile_id] + slot] = face_id;
+                }
             }
         }
     }
@@ -329,6 +338,37 @@ __kernel void fill_tile_lists(__global const float *vertices, __global const uin
     binFace(vertices, faces, projection, nfaces, width, height, tile_counts, tile_offsets, triangle_ids);
 }
 
+#define TILE_BATCH_SIZE 32
+#define MAX_CLIPPED_TRIANGLES 7
+
+static inline uint prepareRasterFace(__global const float *vertices, __global const uint *faces,
+                                     uint face_id, ProjectionGPU projection, int width, int height,
+                                     __local RasterTriangle *triangles, __local uint *color)
+{
+    const uint3 face = loadFace(faces, face_id);
+    const float3 v0 = loadVertex(vertices, face.x);
+    const float3 v1 = loadVertex(vertices, face.y);
+    const float3 v2 = loadVertex(vertices, face.z);
+
+    float4 polygon[9];
+    const int size = clipTriangle(project(projection, v0), project(projection, v1),
+                                  project(projection, v2), polygon);
+    if (size == 0) return 0;
+
+    const ScreenVertex first = toScreen(polygon[0], width, height);
+    ScreenVertex prev = toScreen(polygon[1], width, height);
+    uint count = 0;
+    for (int i = 2; i < size; ++i) {
+        const ScreenVertex curr = toScreen(polygon[i], width, height);
+        count += prepareRasterTriangle(first, prev, curr, &triangles[count]);
+        prev = curr;
+    }
+
+    *color = shadeFragment(v0, v1, v2);
+    return count;
+}
+
+__attribute__((reqd_work_group_size(8, 8, 1)))
 __kernel void rasterize_tiles(__global const float *vertices, __global const uint *faces,
                               ProjectionGPU projection, int width, int height,
                               __global const ulong *tile_offsets, __global const uint *triangle_ids,
@@ -336,42 +376,43 @@ __kernel void rasterize_tiles(__global const float *vertices, __global const uin
 {
     const size_t x = get_global_id(0);
     const size_t y = get_global_id(1);
-    if (x >= (size_t)width || y >= (size_t)height) {
-        return;
-    }
-
+    const bool active = x < (size_t)width && y < (size_t)height;
+    const size_t lane = get_local_id(1) * get_local_size(0) + get_local_id(0);
     const size_t tile_id = get_group_id(1) * ((width + 7) / 8) + get_group_id(0);
     const ulong begin = tile_offsets[tile_id];
     const ulong end = tile_offsets[tile_id + 1];
     const int2 pixel_center = (int2)(x * SUBPIXEL + HALF_PIXEL, y * SUBPIXEL + HALF_PIXEL);
 
+    __local RasterTriangle triangles[TILE_BATCH_SIZE][MAX_CLIPPED_TRIANGLES];
+    __local uint counts[TILE_BATCH_SIZE];
+    __local uint colors[TILE_BATCH_SIZE];
     ulong best = ~(ulong)0;
-    for (ulong i = begin; i < end; ++i) {
-        const uint3 face = loadFace(faces, triangle_ids[i]);
-        const float3 v0 = loadVertex(vertices, face.x);
-        const float3 v1 = loadVertex(vertices, face.y);
-        const float3 v2 = loadVertex(vertices, face.z);
-
-        float4 polygon[9];
-        const int size = clipTriangle(project(projection, v0), project(projection, v1),
-                                      project(projection, v2), polygon);
-        if (size == 0) continue;
-
-        const ScreenVertex first = toScreen(polygon[0], width, height);
-        ScreenVertex prev = toScreen(polygon[1], width, height);
-        const int2 a = (int2)(first.x, first.y);
-        for (int j = 2; j < size; ++j) {
-            const ScreenVertex curr = toScreen(polygon[j], width, height);
-            const int2 b = (int2)(prev.x, prev.y);
-            const int2 c = (int2)(curr.x, curr.y);
-            if (coversPixel(a, b, c, pixel_center)) {
-                const float depth = depthAtPixel(first, prev, curr, pixel_center);
-                const ulong key = ((ulong)as_uint(depth) << 32) | shadeFragment(v0, v1, v2);
-                best = min(best, key);
-            }
-            prev = curr;
+    for (ulong base = begin; base < end; base += TILE_BATCH_SIZE) {
+        const uint batch_size = (uint)min((ulong)TILE_BATCH_SIZE, end - base);
+        if (lane < batch_size) {
+            counts[lane] = prepareRasterFace(vertices, faces, triangle_ids[base + lane], projection,
+                                             width, height, triangles[lane], &colors[lane]);
         }
+        barrier(CLK_LOCAL_MEM_FENCE);
+
+        if (active) {
+            for (uint i = 0; i < batch_size; ++i) {
+                for (uint j = 0; j < counts[i]; ++j) {
+                    const __local RasterTriangle *triangle = &triangles[i][j];
+                    if (insideEdge(triangle->a, triangle->b, pixel_center) &&
+                        insideEdge(triangle->b, triangle->c, pixel_center) &&
+                        insideEdge(triangle->c, triangle->a, pixel_center)) {
+                        const float row_depth = fma(triangle->dzdy, (float)(pixel_center.y - triangle->a.y), triangle->z);
+                        const float depth = fma(triangle->dzdx, (float)(pixel_center.x - triangle->a.x), row_depth);
+                        const float clamped_depth = depth > 0.0f ? fmin(1.0f, depth) : 0.0f;
+                        const ulong key = ((ulong)as_uint(clamped_depth) << 32) | colors[i];
+                        best = min(best, key);
+                    }
+                }
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 
-    framebuffer[y * width + x] = best;
+    if (active) framebuffer[y * width + x] = best;
 }
