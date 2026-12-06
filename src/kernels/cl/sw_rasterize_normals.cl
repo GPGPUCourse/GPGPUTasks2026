@@ -14,15 +14,32 @@
 #define HALF_PIXEL (SUBPIXEL / 2)
 
 typedef struct {
-    int x, y;
+    int x;
+    int y;
     float z;
 } ScreenVertex;
 
 typedef struct {
-    int first, end;
+    ScreenVertex first_vertex;
+    ScreenVertex second_vertex;
+    ScreenVertex third_vertex;
+    float depth_per_subpixel_x;
+    float depth_per_subpixel_y;
+    int first_column;
+    int end_column;
+    int first_row;
+    int end_row;
+} ScreenTriangle;
+
+typedef struct {
+    int first;
+    int end;
     bool left;
-    int x, step;
-    long error, stepError, divisor;
+    int x;
+    int step;
+    long error;
+    long stepError;
+    long divisor;
 } EdgeWalker;
 
 typedef struct {
@@ -37,32 +54,86 @@ typedef struct {
 
 static inline float projectRow(const float *row, float3 p)
 {
-    return fma(row[0], p.x, fma(row[1], p.y, fma(row[2], p.z, row[3])));
+    return fma(
+        row[0],
+        p.x,
+        fma(row[1], p.y, fma(row[2], p.z, row[3])));
 }
 
 static inline float4 project(ProjectionGPU projection, float3 p)
 {
-    return (float4)(projectRow(projection.rows[0], p), projectRow(projection.rows[1], p),
-                    projectRow(projection.rows[2], p), projectRow(projection.rows[3], p));
+    return (float4)(
+        projectRow(projection.rows[0], p),
+        projectRow(projection.rows[1], p),
+        projectRow(projection.rows[2], p),
+        projectRow(projection.rows[3], p));
 }
 
 static inline ScreenVertex toScreen(float4 p, int width, int height)
 {
-    return (ScreenVertex){(int)round(clamp(0.5f * (p.x / p.w + 1.0f), 0.0f, 1.0f) * width * SUBPIXEL),
-                          (int)round(clamp(0.5f * (p.y / p.w + 1.0f), 0.0f, 1.0f) * height * SUBPIXEL),
-                          clamp(p.z / p.w, 0.0f, 1.0f)};
+    return (ScreenVertex){
+        (int)round(clamp(0.5f * (p.x / p.w + 1.0f), 0.0f, 1.0f) * width * SUBPIXEL),
+        (int)round(clamp(0.5f * (p.y / p.w + 1.0f), 0.0f, 1.0f) * height * SUBPIXEL),
+        clamp(p.z / p.w, 0.0f, 1.0f)
+    };
 }
 
-static inline int firstRow(int y)
+static inline int firstPixel(int subpixel_coordinate)
 {
-    return (y - HALF_PIXEL + SUBPIXEL - 1) / SUBPIXEL;
+    return (subpixel_coordinate - HALF_PIXEL + SUBPIXEL - 1) / SUBPIXEL;
+}
+
+static inline bool prepareScreenTriangle(
+    ScreenVertex first_vertex,
+    ScreenVertex second_vertex,
+    ScreenVertex third_vertex,
+    int width,
+    int height,
+    ScreenTriangle *triangle)
+{
+    long area = (long)(second_vertex.x - first_vertex.x) * (third_vertex.y - first_vertex.y) -
+        (long)(second_vertex.y - first_vertex.y) * (third_vertex.x - first_vertex.x);
+    if (area == 0) {
+        return false;
+    }
+    if (area < 0) {
+        const ScreenVertex previous_second_vertex = second_vertex;
+        second_vertex = third_vertex;
+        third_vertex = previous_second_vertex;
+        area = -area;
+    }
+
+    const int second_x_offset = second_vertex.x - first_vertex.x;
+    const int second_y_offset = second_vertex.y - first_vertex.y;
+    const int third_x_offset = third_vertex.x - first_vertex.x;
+    const int third_y_offset = third_vertex.y - first_vertex.y;
+    const float second_depth_offset = second_vertex.z - first_vertex.z;
+    const float third_depth_offset = third_vertex.z - first_vertex.z;
+    const int max_x = max(first_vertex.x, max(second_vertex.x, third_vertex.x));
+    const int max_y = max(first_vertex.y, max(second_vertex.y, third_vertex.y));
+
+    *triangle = (ScreenTriangle){
+        .first_vertex = first_vertex,
+        .second_vertex = second_vertex,
+        .third_vertex = third_vertex,
+        .depth_per_subpixel_x = (second_depth_offset * third_y_offset - third_depth_offset * second_y_offset) / (float)area,
+        .depth_per_subpixel_y = (second_x_offset * third_depth_offset - third_x_offset * second_depth_offset) / (float)area,
+        .first_column = firstPixel(min(first_vertex.x, min(second_vertex.x, third_vertex.x))),
+        .end_column = min(width, (max_x + HALF_PIXEL) / SUBPIXEL),
+        .first_row = firstPixel(min(first_vertex.y, min(second_vertex.y, third_vertex.y))),
+        .end_row = min(height, firstPixel(max_y)),
+    };
+    return true;
 }
 
 static inline int floorQuotient(long n, long d, long *remainder)
 {
     int q = (int)(n / d);
     *remainder = n % d;
-    if (*remainder < 0) { --q; *remainder += d; }
+    if (*remainder < 0) {
+        --q;
+        *remainder += d;
+    }
     return q;
 }
 
@@ -72,15 +143,35 @@ static inline EdgeWalker makeEdgeWalker(ScreenVertex a, ScreenVertex b)
 {
     EdgeWalker edge;
     edge.left = a.y > b.y;
-    if (edge.left) { ScreenVertex tmp = a; a = b; b = tmp; }
-    edge.first = firstRow(a.y);
-    edge.end = firstRow(b.y);
-    if (edge.first == edge.end) return edge;
+
+    if (edge.left) {
+        ScreenVertex tmp = a;
+        a = b;
+        b = tmp;
+    }
+
+    edge.first = firstPixel(a.y);
+    edge.end = firstPixel(b.y);
+
+    if (edge.first == edge.end) {
+        return edge;
+    }
+
     const long dx = b.x - a.x, dy = b.y - a.y;
     edge.divisor = dy * SUBPIXEL;
-    const long n = (a.x - HALF_PIXEL) * dy + dx * (edge.first * SUBPIXEL + HALF_PIXEL - a.y);
-    edge.x = floorQuotient(n, edge.divisor, &edge.error);
-    edge.step = floorQuotient(dx * SUBPIXEL, edge.divisor, &edge.stepError);
+    const long n = (a.x - HALF_PIXEL) * dy + 
+        dx * (edge.first * SUBPIXEL + HALF_PIXEL - a.y);
+
+    edge.x = floorQuotient(
+        n,
+        edge.divisor,
+        &edge.error);
+
+    edge.step = floorQuotient(
+        dx * SUBPIXEL,
+        edge.divisor,
+        &edge.stepError);
+
     return edge;
 }
 
@@ -88,12 +179,21 @@ static inline uint shadeFragment(float3 v0, float3 v1, float3 v2)
 {
     const float3 n = cross(v1 - v0, v2 - v0);
     const float len = sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-    if (!(len > 0.0f)) return 0;
+    
+    if (!(len > 0.0f)) {
+        return 0;
+    }
+    
     const uint3 c = convert_uint3(round(255.0f * clamp(0.5f * (n / len) + 0.5f, 0.0f, 1.0f)));
+
     return c.x | (c.y << 8) | (c.z << 16);
 }
 
-static inline void writeFragment(Framebuffer framebuffer, size_t pixel_index, float depth, uint color)
+static inline void writeFragment(
+    Framebuffer framebuffer,
+    size_t pixel_index,
+    float depth,
+    uint color)
 {
 #ifdef RASTERIZE_SPLIT_DEPTH_TEST
     const uint depth_bits = as_uint(depth);
@@ -108,42 +208,89 @@ static inline void writeFragment(Framebuffer framebuffer, size_t pixel_index, fl
     const ulong key = ((ulong)as_uint(depth) << 32) | color;
     const ulong empty = ~(ulong)0;
     ulong previous = atom_cmpxchg(pixel, empty, empty);
+
     while (key < previous) {
         const ulong observed = atom_cmpxchg(pixel, previous, key);
-        if (observed == previous) break;
+        if (observed == previous) {
+            break;
+        }
         previous = observed;
     }
 #endif
 }
 
-static inline void rasterizeScreenTriangle(ScreenVertex a, ScreenVertex b, ScreenVertex c,
-                                            int width, int height, uint color, Framebuffer framebuffer)
+static inline void rasterizeScreenTriangle(
+    ScreenVertex first_vertex,
+    ScreenVertex second_vertex,
+    ScreenVertex third_vertex,
+    int width,
+    int height,
+    uint color,
+    Framebuffer framebuffer)
 {
-    long area = (long)(b.x - a.x) * (c.y - a.y) - (long)(b.y - a.y) * (c.x - a.x);
-    if (area == 0) return;
-    if (area < 0) { ScreenVertex tmp = b; b = c; c = tmp; area = -area; }
-    const float dzdx = ((b.z - a.z) * (c.y - a.y) - (c.z - a.z) * (b.y - a.y)) / (float)area;
-    const float dzdy = ((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) / (float)area;
-    EdgeWalker edges[3] = {makeEdgeWalker(a, b), makeEdgeWalker(b, c), makeEdgeWalker(c, a)};
-    const int first = firstRow(min(a.y, min(b.y, c.y)));
-    const int end = min(height, firstRow(max(a.y, max(b.y, c.y))));
-    for (int y = first; y < end; ++y) {
-        int left = 0, right = width;
+    ScreenTriangle triangle;
+    const bool has_area = prepareScreenTriangle(
+        first_vertex,
+        second_vertex,
+        third_vertex,
+        width,
+        height,
+        &triangle);
+
+    if (!has_area) {
+        return;
+    }
+
+    EdgeWalker edges[3] = {
+        makeEdgeWalker(triangle.first_vertex, triangle.second_vertex),
+        makeEdgeWalker(triangle.second_vertex, triangle.third_vertex),
+        makeEdgeWalker(triangle.third_vertex, triangle.first_vertex),
+    };
+
+    for (int y = triangle.first_row; y < triangle.end_row; ++y) {
+        int left = triangle.first_column;
+        int right = triangle.end_column;
+
         for (int e = 0; e < 3; ++e) {
             EdgeWalker *edge = &edges[e];
-            if (y < edge->first || y >= edge->end) continue;
+            if (y < edge->first || y >= edge->end) {
+                continue;
+            }
+
             const int x = edge->x + (edge->error != 0);
-            if (edge->left) left = max(0, x);
-            else right = min(width, x);
+            if (edge->left) {
+                left = max(left, x);
+            } else {
+                right = min(right, x);
+            }
+
             edge->x += edge->step;
             edge->error += edge->stepError;
-            if (edge->error >= edge->divisor) { ++edge->x; edge->error -= edge->divisor; }
+            
+            if (edge->error >= edge->divisor) {
+                ++edge->x;
+                edge->error -= edge->divisor;
+            }
         }
+
         // Top-left fill rule: [left, right), pixel centers at .5.
-        const float rowDepth = fma(dzdy, (float)(y * SUBPIXEL + HALF_PIXEL - a.y), a.z);
+        const float row_depth = fma(
+            triangle.depth_per_subpixel_y,
+            (float)(y * SUBPIXEL + HALF_PIXEL - first_vertex.y),
+            first_vertex.z);
+
         for (int x = left; x < right; ++x) {
-            const float z = fma(dzdx, (float)(x * SUBPIXEL + HALF_PIXEL - a.x), rowDepth);
-            writeFragment(framebuffer, (size_t)y * width + x, z > 0.0f ? min(1.0f, z) : 0.0f, color);
+            const float depth = fma(
+                triangle.depth_per_subpixel_x,
+                (float)(x * SUBPIXEL + HALF_PIXEL - first_vertex.x),
+                row_depth);
+
+            writeFragment(
+                framebuffer,
+                (size_t)y * width + x,
+                depth > 0.0f
+                    ? min(1.0f, depth)
+                    : 0.0f, color);
         }
     }
 }
@@ -183,41 +330,74 @@ static inline void rasterizeTriangle(
         bool ca = planeDistance(a, plane) < 0.0f;
         bool cb = planeDistance(b, plane) < 0.0f;
         bool cc = planeDistance(c, plane) < 0.0f;
-        if (ca && cb && cc) return;
-        if (ca || cb || cc) clipMask |= 1u << plane;
+
+        if (ca && cb && cc) {
+            return;
+        }
+        if (ca || cb || cc) {
+            clipMask |= 1u << plane;
+        }
     }
+
     if (!clipMask) {
-        rasterizeScreenTriangle(toScreen(a, width, height), toScreen(b, width, height),
-                                toScreen(c, width, height), width, height, color, framebuffer);
+        rasterizeScreenTriangle(
+            toScreen(a, width, height),
+            toScreen(b, width, height),
+            toScreen(c, width, height),
+            width,
+            height,
+            color,
+            framebuffer);
         return;
     }
 
     // Homogeneous Sutherland–Hodgman clipping, then triangulate the polygon.
     float4 polygons[2][9] = {{a, b, c}};
     int input = 0, size = 3;
+
     for (int plane = 0; plane < 6; ++plane) {
-        if (!(clipMask & (1u << plane))) continue;
+        if (!(clipMask & (1u << plane))) {
+            continue;
+        }
+
         int count = 0;
         float4 prev = polygons[input][size - 1];
         float dp = planeDistance(prev, plane);
+
         for (int i = 0; i < size; ++i) {
             const float4 curr = polygons[input][i];
             const float dc = planeDistance(curr, plane);
+
             if ((dp < 0.0f && dc > 0.0f) || (dp > 0.0f && dc < 0.0f)) {
                 polygons[1 - input][count++] = clipIntersection(prev, curr, dp, dc);
             }
-            if (dc >= 0.0f) polygons[1 - input][count++] = curr;
+
+            if (dc >= 0.0f) {
+                polygons[1 - input][count++] = curr;
+            }
+
             prev = curr;
             dp = dc;
         }
-        if (count < 3) return;
+
+        if (count < 3) {
+            return;
+        }
         size = count;
         input = 1 - input;
     }
+
     const ScreenVertex first = toScreen(polygons[input][0], width, height);
+
     for (int i = 2; i < size; ++i) {
-        rasterizeScreenTriangle(first, toScreen(polygons[input][i - 1], width, height),
-                                toScreen(polygons[input][i], width, height), width, height, color, framebuffer);
+        rasterizeScreenTriangle(
+            first,
+            toScreen(polygons[input][i - 1], width, height),
+            toScreen(polygons[input][i], width, height),
+            width,
+            height,
+            color,
+            framebuffer);
     }
 }
 
@@ -237,18 +417,30 @@ __kernel void sw_rasterize_normals(
     int height)
 {
     const uint face_id = get_global_id(0);
-    if (face_id >= nfaces) return;
+    if (face_id >= nfaces) {
+        return;
+    }
+
     const uint3 face = loadFace(faces, face_id);
     const float3 v0 = loadVertex(vertices, face.x);
     const float3 v1 = loadVertex(vertices, face.y);
     const float3 v2 = loadVertex(vertices, face.z);
+
 #ifdef RASTERIZE_SPLIT_DEPTH_TEST
     const Framebuffer framebuffer = {depths, colors, write_depth != 0};
 #else
     const Framebuffer framebuffer = {packed};
 #endif
+
     // A flat normal is the same for every fragment of this triangle.
     const uint color = shadeFragment(v0, v1, v2);
-    rasterizeTriangle(project(projection, v0), project(projection, v1), project(projection, v2),
-                      width, height, color, framebuffer);
+
+    rasterizeTriangle(
+        project(projection, v0),
+        project(projection, v1),
+        project(projection, v2),
+        width,
+        height,
+        color,
+        framebuffer);
 }
