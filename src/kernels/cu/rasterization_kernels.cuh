@@ -27,6 +27,7 @@ void launch_prepare_screen_triangles(
     unsigned int* const triangle_counts,
     const unsigned int* const triangle_offsets,
     ScreenTriangle* const triangles,
+    uint64_t* const framebuffer,
     const ProjectionGPU& projection,
     const unsigned int nfaces,
     const int width,

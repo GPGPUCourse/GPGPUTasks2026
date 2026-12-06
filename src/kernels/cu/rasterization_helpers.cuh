@@ -43,7 +43,7 @@ __device__ inline ScreenVertex toScreen(const float4 p, const int width, const i
         clamp01(p.z / p.w) };
 }
 
-__device__ inline float planeDistance(const float4 p, const int plane)
+__device__ __forceinline__ float planeDistance(const float4 p, const int plane)
 {
     switch (plane) {
     case 0:
@@ -113,6 +113,7 @@ __device__ inline int clipTriangle(
 {
     unsigned clip_mask = 0;
 
+#pragma unroll
     for (int plane = 0; plane < 6; ++plane) {
         const bool ca = planeDistance(a, plane) < 0.0f;
         const bool cb = planeDistance(b, plane) < 0.0f;
@@ -162,7 +163,7 @@ __device__ inline int clipTriangle(
     return size;
 }
 
-__device__ inline bool insideEdge(
+__device__ __forceinline__ bool insideEdge(
     const ScreenVertex& a,
     const ScreenVertex& b,
     const int px,
@@ -174,6 +175,24 @@ __device__ inline bool insideEdge(
     const bool top_left = b.y < a.y || (b.y == a.y && b.x > a.x);
 
     return value > 0 || (value == 0 && top_left);
+}
+
+constexpr uint64_t NO_FRAGMENT = ~uint64_t { 0 };
+
+__device__ __forceinline__ uint64_t fragmentAt(
+    const ScreenTriangle& triangle, const int px, const int py)
+{
+    if (!insideEdge(triangle.a, triangle.b, px, py)
+        || !insideEdge(triangle.b, triangle.c, px, py)
+        || !insideEdge(triangle.c, triangle.a, px, py))
+        return NO_FRAGMENT;
+
+    const float row_depth = fmaf(
+        triangle.dzdy, float(py - triangle.a.y), triangle.a.z);
+    const float depth = clamp01(fmaf(
+        triangle.dzdx, float(px - triangle.a.x), row_depth));
+
+    return (uint64_t(__float_as_uint(depth)) << 32) | triangle.color;
 }
 
 }

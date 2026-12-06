@@ -8,17 +8,15 @@
 
 namespace {
 
-using cuda::rasterization::clamp01;
-using cuda::rasterization::insideEdge;
+using cuda::rasterization::fragmentAt;
 using cuda::rasterization::ScreenTriangle;
-using cuda::rasterization::ScreenVertex;
 using cuda::rasterization::SUBPIXEL;
 
 __global__ void rasterize_tiles(
-    const ScreenTriangle* const triangles,
-    const unsigned int* const tile_offsets,
-    const unsigned int* const tile_triangle_ids,
-    uint64_t* const framebuffer,
+    const ScreenTriangle* const __restrict__ triangles,
+    const unsigned int* const __restrict__ tile_offsets,
+    const unsigned int* const __restrict__ tile_triangle_ids,
+    uint64_t* const __restrict__ framebuffer,
     const int width,
     const int height)
 {
@@ -36,7 +34,11 @@ __global__ void rasterize_tiles(
     const unsigned int begin = tile_offsets[tile_id];
     const unsigned int end = tile_offsets[tile_id + 1];
 
-    uint64_t best = ~uint64_t { 0 };
+    if (begin == end)
+        return;
+
+    const size_t pixel = size_t(y) * width + x;
+    uint64_t best = framebuffer[pixel];
 
     for (unsigned int j = begin; j < end; ++j) {
         const unsigned int triangle_id = tile_triangle_ids[j];
@@ -46,24 +48,12 @@ __global__ void rasterize_tiles(
             || py < triangle.min_y || py > triangle.max_y)
             continue;
 
-        if (!insideEdge(triangle.a, triangle.b, px, py)
-            || !insideEdge(triangle.b, triangle.c, px, py)
-            || !insideEdge(triangle.c, triangle.a, px, py))
-            continue;
-
-        const float row_depth = fmaf(
-            triangle.dzdy, float(py - triangle.a.y), triangle.a.z);
-
-        const float depth = clamp01(fmaf(
-            triangle.dzdx, float(px - triangle.a.x), row_depth));
-
-        const uint64_t fragment = (uint64_t(__float_as_uint(depth)) << 32) | triangle.color;
-
+        const uint64_t fragment = fragmentAt(triangle, px, py);
         if (fragment < best)
             best = fragment;
     }
 
-    framebuffer[size_t(y) * width + x] = best;
+    framebuffer[pixel] = best;
 }
 
 }

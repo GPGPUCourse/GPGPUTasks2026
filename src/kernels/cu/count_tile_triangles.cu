@@ -39,10 +39,10 @@ __device__ TileBounds getTileBounds(
 
 template <bool WRITE>
 __global__ void count_tile_triangles(
-    const ScreenTriangle* const triangles,
-    unsigned int* const tile_counts,
-    const unsigned int* const tile_offsets,
-    unsigned int* const tile_triangle_ids,
+    const ScreenTriangle* const __restrict__ triangles,
+    unsigned int* const __restrict__ tile_counts,
+    const unsigned int* const __restrict__ tile_offsets,
+    unsigned int* const __restrict__ tile_triangle_ids,
     const unsigned int total_triangles,
     const int tiles_x,
     const int tiles_y)

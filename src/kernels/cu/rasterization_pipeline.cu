@@ -20,10 +20,8 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
 
     rasterization::launch_prepare_screen_triangles(false, work_size,
         vertices.cuptr(), faces.cuptr(),
-        triangle_counts.cuptr(), nullptr, nullptr,
+        triangle_counts.cuptr(), nullptr, nullptr, framebuffer.cuptr(),
         projection, nfaces, width, height, stream);
-
-    const auto policy = thrust::cuda::par.on(stream);
 
     rasterization::build_offsets(
         triangle_counts.cuptr(),
@@ -33,6 +31,8 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
 
     unsigned int total_triangles = 0;
     triangle_offsets.readN(&total_triangles, 1, nfaces);
+    if (total_triangles == 0)
+        return;
 
     const gpu::shared_device_buffer_typed<rasterization::ScreenTriangle> triangles(
         total_triangles);
@@ -43,23 +43,22 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
 
     const gpu::gpu_mem_32u tile_counts(tile_count);
 
+    const auto policy = thrust::cuda::par.on(stream);
     thrust::fill_n(policy, tile_counts.cuptr(), tile_count, 0u);
 
     const gpu::WorkSize triangle_work_size(
         GROUP_SIZE, total_triangles);
 
-    if (total_triangles > 0) {
-        rasterization::launch_prepare_screen_triangles(true, work_size,
-            vertices.cuptr(), faces.cuptr(),
-            nullptr, triangle_offsets.cuptr(), triangles.cuptr(),
-            projection, nfaces, width, height, stream);
+    rasterization::launch_prepare_screen_triangles(true, work_size,
+        vertices.cuptr(), faces.cuptr(),
+        nullptr, triangle_offsets.cuptr(), triangles.cuptr(), nullptr,
+        projection, nfaces, width, height, stream);
 
-        rasterization::launch_count_tile_triangles(
-            false, triangle_work_size,
-            triangles.cuptr(), tile_counts.cuptr(),
-            nullptr, nullptr,
-            total_triangles, tiles_x, tiles_y, stream);
-    }
+    rasterization::launch_count_tile_triangles(
+        false, triangle_work_size,
+        triangles.cuptr(), tile_counts.cuptr(),
+        nullptr, nullptr,
+        total_triangles, tiles_x, tiles_y, stream);
 
     const gpu::gpu_mem_32u tile_offsets(size_t(tile_count) + 1);
 
@@ -76,26 +75,24 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
 
     thrust::fill_n(policy, tile_counts.cuptr(), tile_count, 0u);
 
-    if (total_triangles > 0) {
-        rasterization::launch_count_tile_triangles(
-            true, triangle_work_size,
-            triangles.cuptr(), tile_counts.cuptr(),
-            tile_offsets.cuptr(), tile_triangle_ids.cuptr(),
-            total_triangles, tiles_x, tiles_y, stream);
+    rasterization::launch_count_tile_triangles(
+        true, triangle_work_size,
+        triangles.cuptr(), tile_counts.cuptr(),
+        tile_offsets.cuptr(), tile_triangle_ids.cuptr(),
+        total_triangles, tiles_x, tiles_y, stream);
 
-        const gpu::WorkSize raster_work_size(
-            TILE_SIZE, TILE_SIZE, width, height);
+    const gpu::WorkSize raster_work_size(
+        TILE_SIZE, TILE_SIZE, width, height);
 
-        rasterization::launch_rasterize_tiles(
-            raster_work_size,
-            triangles.cuptr(),
-            tile_offsets.cuptr(),
-            tile_triangle_ids.cuptr(),
-            framebuffer.cuptr(),
-            width,
-            height,
-            stream);
-    }
+    rasterization::launch_rasterize_tiles(
+        raster_work_size,
+        triangles.cuptr(),
+        tile_offsets.cuptr(),
+        tile_triangle_ids.cuptr(),
+        framebuffer.cuptr(),
+        width,
+        height,
+        stream);
 }
 
 }
