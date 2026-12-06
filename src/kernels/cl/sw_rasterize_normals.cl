@@ -489,6 +489,40 @@ __kernel void sw_rasterize_normals(
         framebuffer);
 }
 
+static inline bool coversEdge(
+    ScreenVertex start,
+    ScreenVertex end,
+    int sample_x,
+    int sample_y)
+{
+    const int edge_x = end.x - start.x;
+    const int edge_y = end.y - start.y;
+    const long side = (long)edge_x * (sample_y - start.y) -
+        (long)edge_y * (sample_x - start.x);
+
+    const bool includes_boundary = edge_y < 0 || (edge_y == 0 && edge_x > 0);
+
+    return side > 0 || (side == 0 && includes_boundary);
+}
+
+static inline long maximumTileEdgeValue(
+    ScreenVertex start,
+    int edge_x,
+    int edge_y,
+    int tile_sample_x,
+    int tile_sample_y)
+{
+    const int sample_span = (RASTER_TILE_SIZE - 1) * SUBPIXEL;
+    const int sample_x = tile_sample_x + (edge_y < 0 ? sample_span : 0);
+    const int sample_y = tile_sample_y + (edge_x > 0 ? sample_span : 0);
+
+    const bool includes_boundary = edge_y < 0 || (edge_y == 0 && edge_x > 0);
+
+    return (long)edge_x * (sample_y - start.y) -
+        (long)edge_y * (sample_x - start.x) -
+        !includes_boundary;
+}
+
 __kernel void bin_rasterize_triangles(
     __global const float *vertices,
     __global const uint *faces,
@@ -550,16 +584,63 @@ __kernel void bin_rasterize_triangles(
     const int first_tile_row = triangle.first_row / RASTER_TILE_SIZE;
     const int last_tile_row = (triangle.end_row - 1) / RASTER_TILE_SIZE;
 
+    const int tile_step = RASTER_TILE_SIZE * SUBPIXEL;
+    const int first_sample_x = first_tile_column * tile_step + HALF_PIXEL;
+    const int first_sample_y = first_tile_row * tile_step + HALF_PIXEL;
+
+    const int3 edge_x = (int3)(
+        triangle.second_vertex.x - triangle.first_vertex.x,
+        triangle.third_vertex.x - triangle.second_vertex.x,
+        triangle.first_vertex.x - triangle.third_vertex.x);
+
+    const int3 edge_y = (int3)(
+        triangle.second_vertex.y - triangle.first_vertex.y,
+        triangle.third_vertex.y - triangle.second_vertex.y,
+        triangle.first_vertex.y - triangle.third_vertex.y);
+
+    const long3 column_step = -convert_long3(edge_y) * tile_step;
+    const long3 row_step = convert_long3(edge_x) * tile_step;
+
+    long3 row_edge_values = (long3)(
+        maximumTileEdgeValue(
+            triangle.first_vertex,
+            edge_x.x,
+            edge_y.x,
+            first_sample_x,
+            first_sample_y),
+        maximumTileEdgeValue(
+            triangle.second_vertex,
+            edge_x.y,
+            edge_y.y,
+            first_sample_x,
+            first_sample_y),
+        maximumTileEdgeValue(
+            triangle.third_vertex,
+            edge_x.z,
+            edge_y.z,
+            first_sample_x,
+            first_sample_y));
+
     for (
         int tile_row = first_tile_row;
         tile_row <= last_tile_row;
         ++tile_row)
     {
+        long3 edge_values = row_edge_values;
+        row_edge_values += row_step;
+
         for (
             int tile_column = first_tile_column;
             tile_column <= last_tile_column;
             ++tile_column)
         {
+            const bool tile_can_be_covered = all(edge_values >= (long3)(0));
+            edge_values += column_step;
+
+            if (!tile_can_be_covered) {
+                continue;
+            }
+
             const size_t tile_index = (size_t)tile_row * tile_columns + tile_column;
             const uint offset = atomic_inc(&tile_write_heads[tile_index]);
 
@@ -568,19 +649,6 @@ __kernel void bin_rasterize_triangles(
             }
         }
     }
-}
-
-static inline bool coversEdge(ScreenVertex start, ScreenVertex end, int sample_x, int sample_y)
-{
-    const int edge_x = end.x - start.x;
-    const int edge_y = end.y - start.y;
-    
-    const long side = (long)edge_x * (sample_y - start.y) -
-        (long)edge_y * (sample_x - start.x);
-    
-    const bool includes_boundary = edge_y < 0 || (edge_y == 0 && edge_x > 0);
-    
-    return side > 0 || (side == 0 && includes_boundary);
 }
 
 __attribute__((reqd_work_group_size(RASTER_TILE_SIZE, RASTER_TILE_SIZE, 1)))
