@@ -45,7 +45,7 @@ __kernel void merge_sort(
     }
 
     uint width = sorted_k;
-    uint base = i / (2 * width) * (2 * width);
+    uint base = i & ~(2 * width - 1);
     uint split = min(base + width, (uint)n);
     uint left = i < split ? split : base;
     uint right = i < split ? min(base + 2 * width, (uint)n) : split;
