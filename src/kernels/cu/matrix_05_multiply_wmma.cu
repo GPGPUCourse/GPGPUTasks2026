@@ -34,7 +34,7 @@ __global__ void matrix_multiply_wmma(
 
     // for future casting from float to half within shared memory
     // size should be 32 x 32
-    __shared__ __align__(32) __half a_half[WMMA_A_BOX_DIM_Y][WMMA_A_BOX_DIM_X][WMMA_M][WMMA_K];
+    __shared__ __align__(32) __half a_half[WMMA_A_BOX_DIM_Y * WMMA_M][WMMA_A_BOX_DIM_X * WMMA_K];
     // size should be 32 x 32 x WMMA_WARPS_PER_BLOCK
     __shared__ __align__(32) __half b_half[WMMA_WARPS_PER_BLOCK][WMMA_B_BOX_DIM_Y][WMMA_B_BOX_DIM_X][WMMA_K][WMMA_N];
 
@@ -77,10 +77,8 @@ __global__ void matrix_multiply_wmma(
             for (int pos = threadIdx.x; pos < A_SIZE; pos += blockDim.x) {
                 int row = pos / A_WIDTH;
                 int col = pos % A_WIDTH;
-                int A_tile_row = row / WMMA_M;
-                int A_tile_col = col / WMMA_K;
 
-                a_half[A_tile_row][A_tile_col][row % WMMA_M][col % WMMA_K] = __float2half(a[(row_start + row) * k + (i_start + col)]);
+                a_half[row][col] = __float2half(a[(row_start + row) * k + (i_start + col)]);
             }
 
             __syncthreads();
@@ -100,13 +98,18 @@ __global__ void matrix_multiply_wmma(
 
             // Ensure all threads have finished loading data into shared memory
             // __syncthreads();
+            __syncwarp();
 
             #pragma unroll
             for (int i = 0; i < WMMA_A_BOX_DIM_Y; ++i) {
                 for (int j = 0; j < WMMA_B_BOX_DIM_X; ++j) {
                     for (int l = 0; l < WMMA_A_BOX_DIM_X; ++l) {
+                        // calculate a_half offsets
+                        const int row_offset = i * WMMA_M;
+                        const int col_offset = l * WMMA_K;
+
                         // Load the casted to 'half' tiles into WMMA fragments
-                        wmma::load_matrix_sync(a_frag[i][l], &a_half[i][l][0][0], WMMA_K);
+                        wmma::load_matrix_sync(a_frag[i][l], &a_half[row_offset][col_offset], A_WIDTH);
                         wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][l][j][0][0], WMMA_N);
                         
                         // Perform the matrix multiplication and accumulate the result into acc_frag
