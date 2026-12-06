@@ -165,7 +165,7 @@ __global__ void matrix_multiply_wmma(
     }
     // =====================================
 
-    // Store accumulated result to global memory
+    // Store accumulated result to global memory 
     if (row_start + WMMA_M * WMMA_A_BOX_DIM_Y <= h && col_start + WMMA_N * WMMA_B_BOX_DIM_X <= w) {
         const int row_start = tile_row * WMMA_M;
         const int col_start = tile_col * WMMA_N;
