@@ -52,7 +52,7 @@ __kernel void merge_sort(
     uint value = input_data[i];
 
     while (left < right) {
-        uint mid = left + (right - left) / 2;
+        uint mid = (left + right) / 2;
         if (input_data[mid] < value || (i >= split && input_data[mid] == value)) {
             left = mid + 1;
         } else {
