@@ -71,6 +71,8 @@ set(OPENCL_DEFINES)
 foreach(CL_FILE IN LISTS OPENCL_SOURCES)
     compile_opencl(HEADERS ${CL_FILE} OPENCL_INCLUDES OPENCL_DEFINES)
 endforeach()
+set(OPENCL_SPLIT_DEPTH_TEST_DEFINES -DRASTERIZE_SPLIT_DEPTH_TEST)
+compile_opencl(HEADERS src/kernels/cl/sw_rasterize_normals.cl OPENCL_INCLUDES OPENCL_SPLIT_DEPTH_TEST_DEFINES)
 
 # compile_vulkan CMake-функция объявлена в libs/gpu/libgpu/vulkan/CMakeLists.txt:97
 # Она считывает все байты из файла src/kernels/vk/aplusb.comp (т.е. весь исходный код кернела), компилирует с помощью glslc компилятора (в т.ч. выполняя все #include)

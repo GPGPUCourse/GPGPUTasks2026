@@ -2,7 +2,9 @@
 #include <libgpu/opencl/cl/clion_defines.cl>
 #endif
 
+#ifndef RASTERIZE_SPLIT_DEPTH_TEST
 #pragma OPENCL EXTENSION cl_khr_int64_base_atomics : enable
+#endif
 #pragma OPENCL FP_CONTRACT OFF
 
 #include "../shared_structs/projection_gpu_shared.h"
@@ -22,6 +24,16 @@ typedef struct {
     int x, step;
     long error, stepError, divisor;
 } EdgeWalker;
+
+typedef struct {
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+    __global uint *depths;
+    __global uint *colors;
+    bool write_depth;
+#else
+    __global ulong *packed;
+#endif
+} Framebuffer;
 
 static inline float projectRow(const float *row, float3 p)
 {
@@ -81,8 +93,17 @@ static inline uint shadeFragment(float3 v0, float3 v1, float3 v2)
     return c.x | (c.y << 8) | (c.z << 16);
 }
 
-static inline void writeFragment(volatile __global ulong *pixel, float depth, uint color)
+static inline void writeFragment(Framebuffer framebuffer, size_t pixel_index, float depth, uint color)
 {
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+    const uint depth_bits = as_uint(depth);
+    if (framebuffer.write_depth) {
+        atomic_min(&framebuffer.depths[pixel_index], depth_bits);
+    } else if (depth_bits == framebuffer.depths[pixel_index]) {
+        atomic_min(&framebuffer.colors[pixel_index], color);
+    }
+#else
+    volatile __global ulong *pixel = &framebuffer.packed[pixel_index];
     // cl_khr_int64_base_atomics supplies CAS, not atom_min. Read atomically too.
     const ulong key = ((ulong)as_uint(depth) << 32) | color;
     const ulong empty = ~(ulong)0;
@@ -92,10 +113,11 @@ static inline void writeFragment(volatile __global ulong *pixel, float depth, ui
         if (observed == previous) break;
         previous = observed;
     }
+#endif
 }
 
 static inline void rasterizeScreenTriangle(ScreenVertex a, ScreenVertex b, ScreenVertex c,
-                                            int width, int height, uint color, __global ulong *framebuffer)
+                                            int width, int height, uint color, Framebuffer framebuffer)
 {
     long area = (long)(b.x - a.x) * (c.y - a.y) - (long)(b.y - a.y) * (c.x - a.x);
     if (area == 0) return;
@@ -121,7 +143,7 @@ static inline void rasterizeScreenTriangle(ScreenVertex a, ScreenVertex b, Scree
         const float rowDepth = fma(dzdy, (float)(y * SUBPIXEL + HALF_PIXEL - a.y), a.z);
         for (int x = left; x < right; ++x) {
             const float z = fma(dzdx, (float)(x * SUBPIXEL + HALF_PIXEL - a.x), rowDepth);
-            writeFragment(&framebuffer[(size_t)y * width + x], z > 0.0f ? min(1.0f, z) : 0.0f, color);
+            writeFragment(framebuffer, (size_t)y * width + x, z > 0.0f ? min(1.0f, z) : 0.0f, color);
         }
     }
 }
@@ -147,8 +169,14 @@ static inline float4 clipIntersection(float4 a, float4 b, float da, float db)
     return fma((float4)(da / (da - db)), b - a, a);
 }
 
-static inline void rasterizeTriangle(float4 a, float4 b, float4 c, int width, int height,
-                                      uint color, __global ulong *framebuffer)
+static inline void rasterizeTriangle(
+    float4 a,
+    float4 b,
+    float4 c,
+    int width,
+    int height,
+    uint color,
+    Framebuffer framebuffer)
 {
     uint clipMask = 0;
     for (int plane = 0; plane < 6; ++plane) {
@@ -193,9 +221,20 @@ static inline void rasterizeTriangle(float4 a, float4 b, float4 c, int width, in
     }
 }
 
-__kernel void sw_rasterize_normals(__global const float *vertices, __global const uint *faces,
-                                   __global ulong *framebuffer, ProjectionGPU projection,
-                                   uint nfaces, int width, int height)
+__kernel void sw_rasterize_normals(
+    __global const float *vertices,
+    __global const uint *faces,
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+    __global uint *depths,
+    __global uint *colors,
+    uint write_depth,
+#else
+    __global ulong *packed,
+#endif
+    ProjectionGPU projection,
+    uint nfaces,
+    int width,
+    int height)
 {
     const uint face_id = get_global_id(0);
     if (face_id >= nfaces) return;
@@ -203,6 +242,11 @@ __kernel void sw_rasterize_normals(__global const float *vertices, __global cons
     const float3 v0 = loadVertex(vertices, face.x);
     const float3 v1 = loadVertex(vertices, face.y);
     const float3 v2 = loadVertex(vertices, face.z);
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+    const Framebuffer framebuffer = {depths, colors, write_depth != 0};
+#else
+    const Framebuffer framebuffer = {packed};
+#endif
     // A flat normal is the same for every fragment of this triangle.
     const uint color = shadeFragment(v0, v1, v2);
     rasterizeTriangle(project(projection, v0), project(projection, v1), project(projection, v2),

@@ -19,7 +19,7 @@ void sw_rasterize_normals(const gpu::WorkSize &work_size, const gpu::gpu_mem_32f
 
 namespace ocl {
 const ProgramBinaries& getAplusB();
-const ProgramBinaries& getSWRasterizeNormals();
+const ProgramBinaries& getSWRasterizeNormals(bool use_split_depth_test);
 }
 
 namespace avk2 {

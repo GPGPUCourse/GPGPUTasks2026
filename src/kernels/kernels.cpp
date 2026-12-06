@@ -4,6 +4,7 @@
 #include "vk/generated_kernels/aplusb_comp.h"
 
 #include "cl/generated_kernels/sw_rasterize_normals.h"
+#include "cl/generated_kernels/sw_rasterize_normals_RASTERIZE_SPLIT_DEPTH_TEST.h"
 #include "vk/generated_kernels/sw_rasterize_normals_comp.h"
 #include "vk/generated_kernels/hw_rasterize_normals_vert.h"
 #include "vk/generated_kernels/hw_rasterize_normals_frag.h"
@@ -20,7 +21,12 @@ void aplusb(const gpu::WorkSize& workSize,
 #endif
 
 namespace ocl {
-const ProgramBinaries& getSWRasterizeNormals() { return opencl_binaries_sw_rasterize_normals; }
+const ProgramBinaries& getSWRasterizeNormals(bool use_split_depth_test)
+{
+    return use_split_depth_test
+        ? opencl_binaries_sw_rasterize_normals_RASTERIZE_SPLIT_DEPTH_TEST
+        : opencl_binaries_sw_rasterize_normals;
+}
 
 const ocl::ProgramBinaries& getAplusB()
 {
