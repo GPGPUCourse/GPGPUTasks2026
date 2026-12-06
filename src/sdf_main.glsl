@@ -1,184 +1,129 @@
-
-// sphere with center in (0, 0, 0)
-float sdSphere(vec3 p, float r)
+// Shadertoy Image shader. Distances are in x and linear RGB is in yzw.
+float sdSphere(vec3 p, float radius)
 {
-    return length(p) - r;
+    return length(p) - radius;
 }
 
-// XZ plane
-float sdPlane(vec3 p)
+float sdCapsule(vec3 p, vec3 a, vec3 b, float radius)
 {
-    return p.y;
+    vec3 ab = b - a;
+    float t = clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+    return length(p - a - t * ab) - radius;
 }
 
-// косинус который пропускает некоторые периоды, удобно чтобы махать ручкой не все время
-float lazycos(float angle)
+float smoothUnion(float a, float b, float radius)
 {
-    int nsleep = 10;
-
-    int iperiod = int(angle / 6.28318530718) % nsleep;
-    if (iperiod < 3) {
-        return cos(angle);
-    }
-
-    return 1.0;
+    float h = max(radius - abs(a - b), 0.0) / radius;
+    return min(a, b) - 0.25 * radius * h * h;
 }
 
-// возможно, для конструирования тела пригодятся какие-то примитивы из набора https://iquilezles.org/articles/distfunctions/
-// способ сделать гладкий переход между примитивами: https://iquilezles.org/articles/smin/
+vec4 nearest(vec4 a, vec4 b)
+{
+    return a.x < b.x ? a : b;
+}
+
 vec4 sdBody(vec3 p)
 {
-    float d = 1e10;
+    vec3 q = p - vec3(0.0, 0.63, 0.0);
+    // The smallest axis keeps the scaled sphere distance conservative.
+    float body = (length(q / vec3(0.46, 0.57, 0.36)) - 1.0) * 0.36;
+    vec3 side = vec3(abs(p.x), p.yz);
+    float arm = sdCapsule(side, vec3(0.34, 0.69, 0.0),
+                         vec3(0.54, 0.40, 0.05), 0.075);
+    float foot = sdCapsule(side, vec3(0.19, 0.25, 0.0),
+                          vec3(0.22, 0.09, 0.09), 0.09);
+    float horn = sdCapsule(side, vec3(0.24, 1.04, 0.0),
+                          vec3(0.31, 1.23, 0.0), 0.06);
+    float d = smoothUnion(body, arm, 0.085);
+    d = smoothUnion(d, foot, 0.075);
+    d = smoothUnion(d, horn, 0.07);
 
-    // TODO
-    d = sdSphere((p - vec3(0.0, 0.35, -0.7)), 0.35);
-
-    // return distance and color
-    return vec4(d, vec3(0.0, 1.0, 0.0));
+    // Cut a little smile into the front of the body.
+    float smile = sdCapsule(vec3(p.x, p.y - 1.1 * p.x * p.x, p.z),
+                            vec3(-0.12, 0.49, 0.347),
+                            vec3(0.12, 0.49, 0.347), 0.026) * 0.7;
+    vec3 green = mix(vec3(0.07, 0.36, 0.045), vec3(0.32, 0.82, 0.08),
+                     smoothstep(0.15, 1.15, p.y));
+    return vec4(max(d, -smile), d >= -smile ? green : vec3(0.14, 0.025, 0.055));
 }
 
 vec4 sdEye(vec3 p)
 {
-
-    vec4 res = vec4(1e10, 0.0, 0.0, 0.0);
-
-    return res;
+    vec3 q = p - vec3(0.0, 0.87, 0.275);
+    float white = sdSphere(q, 0.224);
+    float iris = sdSphere(q - vec3(0.018, 0.008, 0.146), 0.104);
+    float pupil = sdSphere(q - vec3(0.023, 0.011, 0.210), 0.056);
+    return nearest(nearest(vec4(white, 0.94, 0.98, 0.87),
+                           vec4(iris, 0.035, 0.57, 0.62)),
+                   vec4(pupil, 0.008, 0.017, 0.024));
 }
-
-vec4 sdMonster(vec3 p)
-{
-    // при рисовании сложного объекта из нескольких SDF, удобно на верхнем уровне
-    // модифицировать p, чтобы двигать объект как целое
-    p -= vec3(0.0, 0.08, 0.0);
-
-    vec4 res = sdBody(p);
-
-    vec4 eye = sdEye(p);
-    if (eye.x < res.x) {
-        res = eye;
-    }
-
-    return res;
-}
-
 
 vec4 sdTotal(vec3 p)
 {
-    vec4 res = sdMonster(p);
-
-
-    float dist = sdPlane(p);
-    if (dist < res.x) {
-        res = vec4(dist, vec3(1.0, 0.0, 0.0));
-    }
-
-    return res;
+    return nearest(nearest(sdBody(p), sdEye(p)),
+                   vec4(p.y, 0.47, 0.19, 0.13));
 }
 
-// see https://iquilezles.org/articles/normalsSDF/
-vec3 calcNormal( in vec3 p ) // for function f(p)
+vec3 calcNormal(vec3 p)
 {
-    const float eps = 0.0001; // or some other value
-    const vec2 h = vec2(eps,0);
-    return normalize( vec3(sdTotal(p+h.xyy).x - sdTotal(p-h.xyy).x,
-    sdTotal(p+h.yxy).x - sdTotal(p-h.yxy).x,
-    sdTotal(p+h.yyx).x - sdTotal(p-h.yyx).x ) );
+    const vec2 h = vec2(0.001, 0.0);
+    return normalize(vec3(sdTotal(p + h.xyy).x - sdTotal(p - h.xyy).x,
+                          sdTotal(p + h.yxy).x - sdTotal(p - h.yxy).x,
+                          sdTotal(p + h.yyx).x - sdTotal(p - h.yyx).x));
 }
 
-
-vec4 raycast(vec3 ray_origin, vec3 ray_direction)
+vec4 raycast(vec3 origin, vec3 direction)
 {
-
-    float EPS = 1e-3;
-
-
-    // p = ray_origin + t * ray_direction;
-
     float t = 0.0;
-
-    for (int iter = 0; iter < 200; ++iter) {
-        vec4 res = sdTotal(ray_origin + t*ray_direction);
-        t += res.x;
-        if (res.x < EPS) {
-            return vec4(t, res.yzw);
-        }
+    for (int i = 0; i < 160; ++i) {
+        vec4 samplePoint = sdTotal(origin + t * direction);
+        if (samplePoint.x < 0.00065) return vec4(t, samplePoint.yzw);
+        t += samplePoint.x;
+        if (t > 20.0) break;
     }
-
-    return vec4(1e10, vec3(0.0, 0.0, 0.0));
+    return vec4(-1.0);
 }
 
-
-float shading(vec3 p, vec3 light_source, vec3 normal)
+float softShadow(vec3 p, vec3 light)
 {
-
-    vec3 light_dir = normalize(light_source - p);
-
-    float shading = dot(light_dir, normal);
-
-    return clamp(shading, 0.5, 1.0);
-
-}
-
-// phong model, see https://en.wikibooks.org/wiki/GLSL_Programming/GLUT/Specular_Highlights
-float specular(vec3 p, vec3 light_source, vec3 N, vec3 camera_center, float shinyness)
-{
-    vec3 L = normalize(p - light_source);
-    vec3 R = reflect(L, N);
-
-    vec3 V = normalize(camera_center - p);
-
-    return pow(max(dot(R, V), 0.0), shinyness);
-}
-
-
-float castShadow(vec3 p, vec3 light_source)
-{
-
-    vec3 light_dir = p - light_source;
-
-    float target_dist = length(light_dir);
-
-
-    if (raycast(light_source, normalize(light_dir)).x + 0.001 < target_dist) {
-        return 0.5;
+    vec3 dir = normalize(light - p);
+    float limit = length(light - p);
+    float t = 0.01;
+    float shade = 1.0;
+    for (int i = 0; i < 56; ++i) {
+        if (t >= limit) break;
+        float d = sdTotal(p + t * dir).x;
+        if (d < 0.00065) return 0.0;
+        shade = min(shade, 12.0 * d / t);
+        t += clamp(d, 0.005, 0.3);
     }
-
-    return 1.0;
+    return shade;
 }
 
-
-void mainImage( out vec4 fragColor, in vec2 fragCoord )
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
 {
-    vec2 uv = fragCoord/iResolution.y;
-
-    vec2 wh = vec2(iResolution.x / iResolution.y, 1.0);
-
-
-    vec3 ray_origin = vec3(0.0, 0.5, 1.0);
-    vec3 ray_direction = normalize(vec3(uv - 0.5*wh, -1.0));
-
-
-    vec4 res = raycast(ray_origin, ray_direction);
-
-
-
-    vec3 col = res.yzw;
-
-
-    vec3 surface_point = ray_origin + res.x*ray_direction;
-    vec3 normal = calcNormal(surface_point);
-
-    vec3 light_source = vec3(1.0 + 2.5*sin(iTime), 10.0, 10.0);
-
-    float shad = shading(surface_point, light_source, normal);
-    shad = min(shad, castShadow(surface_point, light_source));
-    col *= shad;
-
-    float spec = specular(surface_point, light_source, normal, ray_origin, 30.0);
-    col += vec3(1.0, 1.0, 1.0) * spec;
-
-
-
-    // Output to screen
-    fragColor = vec4(col, 1.0);
+    vec2 uv = (2.0 * fragCoord - iResolution.xy) / iResolution.y;
+    vec3 origin = vec3(0.20, 1.10, 3.40);
+    vec3 forward = normalize(vec3(0.0, 0.61, 0.0) - origin);
+    vec3 right = normalize(cross(forward, vec3(0.0, 1.0, 0.0)));
+    vec3 up = cross(right, forward);
+    vec3 direction = normalize(2.25 * forward + uv.x * right + uv.y * up);
+    vec3 bg = mix(vec3(0.025, 0.065, 0.09), vec3(0.14, 0.31, 0.34),
+                  exp(-0.9 * dot(uv, uv)));
+    vec4 hit = raycast(origin, direction);
+    vec3 color = bg;
+    if (hit.x >= 0.0) {
+        vec3 p = origin + hit.x * direction;
+        vec3 n = calcNormal(p);
+        vec3 light = vec3(-2.2, 3.5, 2.6);
+        vec3 lightDir = normalize(light - p);
+        float shadow = softShadow(p + n * 0.003, light);
+        float diffuse = max(dot(n, lightDir), 0.0);
+        float specular = pow(max(dot(n, normalize(lightDir - direction)), 0.0), 44.0);
+        float rim = pow(1.0 - clamp(dot(n, -direction), 0.0, 1.0), 3.0);
+        vec3 lit = hit.yzw * (0.33 + 0.67 * diffuse * shadow)
+                   + 0.40 * specular * shadow + rim * vec3(0.05, 0.11, 0.12);
+        color = mix(lit, bg, smoothstep(4.5, 16.0, hit.x));
+    }
+    fragColor = vec4(pow(clamp(color, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }
