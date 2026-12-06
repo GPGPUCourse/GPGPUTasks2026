@@ -162,4 +162,18 @@ __device__ inline int clipTriangle(
     return size;
 }
 
+__device__ inline bool insideEdge(
+    const ScreenVertex& a,
+    const ScreenVertex& b,
+    const int px,
+    const int py)
+{
+    const int64_t value = int64_t(b.x - a.x) * (py - a.y)
+        - int64_t(b.y - a.y) * (px - a.x);
+
+    const bool top_left = b.y < a.y || (b.y == a.y && b.x > a.x);
+
+    return value > 0 || (value == 0 && top_left);
+}
+
 }

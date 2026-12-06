@@ -14,7 +14,13 @@ using cuda::rasterization::project;
 using cuda::rasterization::ScreenTriangle;
 using cuda::rasterization::ScreenVertex;
 using cuda::rasterization::shadeFragment;
+using cuda::rasterization::SUBPIXEL;
 using cuda::rasterization::toScreen;
+
+__device__ int firstPixel(const int coordinate)
+{
+    return (coordinate + SUBPIXEL / 2 - 1) / SUBPIXEL;
+}
 
 __device__ bool prepareScreenTriangle(
     const ScreenVertex a, ScreenVertex b, ScreenVertex c,
@@ -26,11 +32,35 @@ __device__ bool prepareScreenTriangle(
     if (area == 0)
         return false;
 
+    const int min_x = min(a.x, min(b.x, c.x));
+    const int max_x = max(a.x, max(b.x, c.x));
+
+    const int min_y = min(a.y, min(b.y, c.y));
+    const int max_y = max(a.y, max(b.y, c.y));
+
+    if (firstPixel(min_x) == firstPixel(max_x)
+        || firstPixel(min_y) == firstPixel(max_y))
+        return false;
+
     if (area < 0) {
         const ScreenVertex tmp = b;
         b = c;
         c = tmp;
         area = -area;
+    }
+
+    const int pixel_x = firstPixel(min_x);
+    const int pixel_y = firstPixel(min_y);
+
+    if (firstPixel(max_x) == pixel_x + 1
+        && firstPixel(max_y) == pixel_y + 1) {
+        const int px = pixel_x * SUBPIXEL + SUBPIXEL / 2;
+        const int py = pixel_y * SUBPIXEL + SUBPIXEL / 2;
+
+        if (!insideEdge(a, b, px, py)
+            || !insideEdge(b, c, px, py)
+            || !insideEdge(c, a, px, py))
+            return false;
     }
 
     const float dzdx = ((b.z - a.z) * (c.y - a.y)
