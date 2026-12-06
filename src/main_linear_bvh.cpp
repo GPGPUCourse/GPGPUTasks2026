@@ -229,7 +229,6 @@ void run(int argc, char** argv)
             for (int iter = 0; iter < niters; ++iter) {
                 timer t;
 
-
                 if (context.type() == gpu::Context::TypeOpenCL) {
                     ocl_rt_with_lbvh.exec(
                         gpu::WorkSize(16, 16, width, height),
@@ -286,16 +285,26 @@ void run(int argc, char** argv)
         double gpu_lbvh_time_sum = 0.0;
         double rt_times_with_gpu_lbvh_sum = 0.0;
 
-        // TODO постройте LBVH на GPU
-        // TODO оттрасируйте лучи на GPU используя построенный на GPU LBVH
-        bool gpu_lbvg_gpu_rt_done = false;
+        bool gpu_lbvg_gpu_rt_done = true;
 
         if (gpu_lbvg_gpu_rt_done) {
+            gpu::shared_device_buffer_typed<BVHNodeGPU> gpu_lbvh_nodes(2 * nfaces - 1);
+            gpu::gpu_mem_32u gpu_leaf_faces_indices(nfaces);
+            gpu::gpu_mem_32u codes_gpu(nfaces), codes_sorted_gpu(nfaces), ids_gpu(nfaces);
+            gpu::gpu_mem_32u parents_gpu(2 * nfaces - 1), flags_gpu(nfaces), bbox_gpu(6), sort_tmp_gpu(1);
+            cuda::build_lbvh(vertices_gpu, faces_gpu, nfaces,
+                gpu_lbvh_nodes, gpu_leaf_faces_indices,
+                codes_gpu, codes_sorted_gpu, ids_gpu,
+                parents_gpu, flags_gpu, bbox_gpu, sort_tmp_gpu);
+
             std::vector<double> gpu_lbvh_times;
             for (int iter = 0; iter < niters; ++iter) {
                 timer t;
 
-                // TODO постройте LBVH на GPU
+                cuda::build_lbvh(vertices_gpu, faces_gpu, nfaces,
+                    gpu_lbvh_nodes, gpu_leaf_faces_indices,
+                    codes_gpu, codes_sorted_gpu, ids_gpu,
+                    parents_gpu, flags_gpu, bbox_gpu, sort_tmp_gpu);
 
                 gpu_lbvh_times.push_back(t.elapsed());
             }
@@ -314,7 +323,12 @@ void run(int argc, char** argv)
             for (int iter = 0; iter < niters; ++iter) {
                 timer t;
 
-                // TODO оттрасируйте лучи на GPU используя построенный на GPU LBVH
+                cuda::ray_tracing_render_using_lbvh(
+                    gpu::WorkSize(16, 16, width, height),
+                    vertices_gpu, faces_gpu,
+                    gpu_lbvh_nodes, gpu_leaf_faces_indices,
+                    framebuffer_face_id_gpu, framebuffer_ambient_occlusion_gpu,
+                    camera_gpu, nfaces);
 
                 gpu_lbvh_rt_times.push_back(t.elapsed());
             }

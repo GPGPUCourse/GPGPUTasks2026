@@ -21,6 +21,12 @@ void ray_tracing_render_using_lbvh(const gpu::WorkSize &workSize,
     gpu::gpu_mem_32f &framebuffer_ambient_occlusion,
     gpu::shared_device_buffer_typed<CameraViewGPU> camera,
     unsigned int nfaces);
+void build_lbvh(
+    const gpu::gpu_mem_32f &vertices, const gpu::gpu_mem_32u &faces, unsigned int nfaces,
+    gpu::shared_device_buffer_typed<BVHNodeGPU> &nodes, gpu::gpu_mem_32u &leafTriIndices,
+    gpu::gpu_mem_32u &codes, gpu::gpu_mem_32u &codes_sorted, gpu::gpu_mem_32u &ids,
+    gpu::gpu_mem_32u &parents, gpu::gpu_mem_32u &flags, gpu::gpu_mem_32u &bbox,
+    gpu::gpu_mem_32u &sort_tmp);
 }
 
 namespace ocl {
