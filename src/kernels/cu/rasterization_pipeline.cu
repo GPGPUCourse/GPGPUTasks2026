@@ -1,5 +1,6 @@
 #include <libgpu/context.h>
 #include <thrust/fill.h>
+#include <thrust/system/cuda/execution_policy.h>
 
 #include "../defines.h"
 #include "../kernels.h"
