@@ -28,15 +28,15 @@ __global__ void matrix_multiply_wmma(
     wmma::fragment<wmma::accumulator, WMMA_M, WMMA_N, WMMA_K, float> acc_frag[WMMA_A_BOX_DIM_Y][WMMA_B_BOX_DIM_X];
     
     // Warp index within the block
-    int warp_id = threadIdx.x / WARP_SIZE; 
+    const int warp_id = threadIdx.x / WARP_SIZE; 
     // Lane index within the warp
-    int lane_id = threadIdx.x % WARP_SIZE;
+    const int lane_id = threadIdx.x % WARP_SIZE;
 
     // for future casting from float to half within shared memory
     // size should be 32 x 32
-    __shared__ __align__(32) __half a_half[WMMA_A_BOX_DIM_Y * WMMA_M][WMMA_A_BOX_DIM_X * WMMA_K];
+    __shared__ __align__(WARP_SIZE) __half a_half[A_BOX_HEIGHT][A_BOX_WIDTH];
     // size should be 32 x 32 x WMMA_WARPS_PER_BLOCK
-    __shared__ __align__(32) __half b_half[WMMA_WARPS_PER_BLOCK][WMMA_B_BOX_DIM_Y][WMMA_B_BOX_DIM_X][WMMA_K][WMMA_N];
+    __shared__ __align__(WARP_SIZE) __half b_half[WMMA_WARPS_PER_BLOCK][B_BOX_HEIGHT][B_BOX_WIDTH];
 
     // Initialize the outputs to zero
     #pragma unroll
@@ -47,16 +47,16 @@ __global__ void matrix_multiply_wmma(
     }
 
     // Compute the tile indices (works because we launch (BLOCK_SIZE, 1, ...) and 'FULL_X_DIM' % BLOCK_SIZE == 0)
-    int box_row = (blockIdx.y * blockDim.y + threadIdx.y);
-    int box_col = (blockIdx.x * blockDim.x + threadIdx.x) / WARP_SIZE;
+    const int box_row = (blockIdx.y * blockDim.y + threadIdx.y);
+    const int box_col = (blockIdx.x * blockDim.x + threadIdx.x) / WARP_SIZE;
 
     // left up (e.g. for 16 x 16 we have 2 x 2 box of boxes and this indice is for left up one)
-    int tile_row = box_row * WMMA_A_BOX_DIM_Y;
-    int tile_col = box_col * WMMA_B_BOX_DIM_X;
+    const int tile_row = box_row * WMMA_A_BOX_DIM_Y;
+    const int tile_col = box_col * WMMA_B_BOX_DIM_X;
 
     // Compute the starting row and column for this tile
-    int row_start = tile_row * WMMA_M;
-    int col_start = tile_col * WMMA_N;
+    const int row_start = tile_row * WMMA_M;
+    const int col_start = tile_col * WMMA_N;
 
     // Compute result tile for matrix c by accumulating results into acc_frag
     // =====================================
@@ -67,16 +67,14 @@ __global__ void matrix_multiply_wmma(
 
             // i_start is the starting index for the current tile in the k dimension
             // should be i x WARP_SIZE
-            int i_start = i * WMMA_K * WMMA_A_BOX_DIM_X;
+            const int i_start = i * WMMA_K * WMMA_A_BOX_DIM_X;
 
             // Load a and b tiles into shared memory and cast to half precision
             // ---------------------------------------------------
             // Load a tile into shared memory by all thread block
-            constexpr int A_WIDTH = WMMA_K * WMMA_A_BOX_DIM_X;           // should be 32
-            constexpr int A_SIZE =  WMMA_M * WMMA_A_BOX_DIM_Y * A_WIDTH; // should be 32 x 32
-            for (int pos = threadIdx.x; pos < A_SIZE; pos += blockDim.x) {
-                int row = pos / A_WIDTH;
-                int col = pos % A_WIDTH;
+            for (int pos = threadIdx.x; pos < A_BOX_SIZE; pos += blockDim.x) {
+                int row = pos / A_BOX_WIDTH;
+                int col = pos % A_BOX_WIDTH;
 
                 a_half[row][col] = __float2half(a[(row_start + row) * k + (i_start + col)]);
             }
@@ -84,15 +82,11 @@ __global__ void matrix_multiply_wmma(
             __syncthreads();
 
             // Load b tile into shared memory for this warp
-            constexpr int B_WIDTH = WMMA_N * WMMA_B_BOX_DIM_X;           // should be 32
-            constexpr int B_SIZE =  WMMA_K * WMMA_B_BOX_DIM_Y * B_WIDTH; // should be 32 x 32
-            for (int pos = lane_id; pos < B_SIZE; pos += WARP_SIZE) {
-                int row = pos / B_WIDTH;
-                int col = pos % B_WIDTH;
-                int B_tile_row = row / WMMA_K;
-                int B_tile_col = col / WMMA_N;
+            for (int pos = lane_id; pos < B_BOX_SIZE; pos += WARP_SIZE) {
+                int row = pos / B_BOX_WIDTH;
+                int col = pos % B_BOX_WIDTH;
 
-                b_half[warp_id][B_tile_row][B_tile_col][row % WMMA_K][col % WMMA_N] = __float2half(b[(i_start + row) * w + (col_start + col)]);
+                b_half[warp_id][row][col] = __float2half(b[(i_start + row) * w + (col_start + col)]);
             }
             // ---------------------------------------------------
 
@@ -105,12 +99,18 @@ __global__ void matrix_multiply_wmma(
                 for (int j = 0; j < WMMA_B_BOX_DIM_X; ++j) {
                     for (int l = 0; l < WMMA_A_BOX_DIM_X; ++l) {
                         // calculate a_half offsets
-                        const int row_offset = i * WMMA_M;
-                        const int col_offset = l * WMMA_K;
+                        int row_offset = i * WMMA_M;
+                        int col_offset = l * WMMA_K;
 
-                        // Load the casted to 'half' tiles into WMMA fragments
-                        wmma::load_matrix_sync(a_frag[i][l], &a_half[row_offset][col_offset], A_WIDTH);
-                        wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][l][j][0][0], WMMA_N);
+                        // Load the casted to 'half' A box tile into WMMA fragments
+                        wmma::load_matrix_sync(a_frag[i][l], &a_half[row_offset][col_offset], A_BOX_WIDTH);
+
+                        // calculate b_half offsets
+                        row_offset = l * WMMA_K;
+                        col_offset = j * WMMA_N;
+
+                        // Load the casted to 'half' A box tile into WMMA fragments
+                        wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][row_offset][col_offset], B_BOX_WIDTH);
                         
                         // Perform the matrix multiplication and accumulate the result into acc_frag
                         wmma::mma_sync(acc_frag[i][j], a_frag[i][l], b_frag[l][j], acc_frag[i][j]);
