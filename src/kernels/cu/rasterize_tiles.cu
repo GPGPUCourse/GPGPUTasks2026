@@ -62,10 +62,10 @@ namespace cuda::rasterization {
 
 void launch_rasterize_tiles(
     const gpu::WorkSize& work_size,
-    const ScreenTriangle* const triangles,
-    const unsigned int* const tile_offsets,
-    const unsigned int* const tile_triangle_ids,
-    uint64_t* const framebuffer,
+    const ScreenTriangle* const __restrict__ triangles,
+    const unsigned int* const __restrict__ tile_offsets,
+    const unsigned int* const __restrict__ tile_triangle_ids,
+    uint64_t* const __restrict__ framebuffer,
     const int width,
     const int height,
     const cudaStream_t stream)

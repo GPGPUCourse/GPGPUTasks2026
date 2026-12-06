@@ -135,8 +135,8 @@ __device__ void rasterizeTriangle(
     }
 }
 
-__global__ void sw_rasterize_normals(const float* const vertices, const unsigned int* const faces,
-    uint64_t* const framebuffer, const ProjectionGPU projection,
+__global__ void sw_rasterize_normals(const float* const __restrict__ vertices, const unsigned int* const __restrict__ faces,
+    uint64_t* const __restrict__ framebuffer, const ProjectionGPU projection,
     const unsigned int nfaces, const int width, const int height)
 {
     const unsigned int face_id = blockIdx.x * blockDim.x + threadIdx.x;
@@ -158,9 +158,9 @@ namespace cuda::rasterization {
 
 void launch_rasterize_normals(
     const gpu::WorkSize& work_size,
-    const float* const vertices,
-    const unsigned int* const faces,
-    uint64_t* const framebuffer,
+    const float* const __restrict__ vertices,
+    const unsigned int* const __restrict__ faces,
+    uint64_t* const __restrict__ framebuffer,
     const ProjectionGPU& projection,
     const unsigned int nfaces,
     const int width,

@@ -33,7 +33,7 @@ struct PixelBounds {
 
 __device__ void rasterizeSmallTriangle(
     const ScreenTriangle& triangle, const PixelBounds& pixels,
-    uint64_t* const framebuffer, const int width)
+    uint64_t* const __restrict__ framebuffer, const int width)
 {
     for (int y = pixels.begin_y; y < pixels.end_y; ++y) {
         const int py = y * SUBPIXEL + SUBPIXEL / 2;
@@ -55,7 +55,7 @@ template <bool WRITE>
 __device__ unsigned int prepareTriangles(
     const float3 a, const float3 b, const float3 c,
     const ProjectionGPU& projection, const int width, const int height,
-    ScreenTriangle* const output, uint64_t* const framebuffer)
+    ScreenTriangle* const __restrict__ output, uint64_t* const __restrict__ framebuffer)
 {
     float4 polygon[9];
     const int size = clipTriangle(
@@ -180,12 +180,12 @@ namespace cuda::rasterization {
 void launch_prepare_screen_triangles(
     const bool write,
     const gpu::WorkSize& work_size,
-    const float* const vertices,
-    const unsigned int* const faces,
-    unsigned int* const triangle_counts,
-    const unsigned int* const triangle_offsets,
-    ScreenTriangle* const triangles,
-    uint64_t* const framebuffer,
+    const float* const __restrict__ vertices,
+    const unsigned int* const __restrict__ faces,
+    unsigned int* const __restrict__ triangle_counts,
+    const unsigned int* const __restrict__ triangle_offsets,
+    ScreenTriangle* const __restrict__ triangles,
+    uint64_t* const __restrict__ framebuffer,
     const ProjectionGPU& projection,
     const unsigned int nfaces,
     const int width,

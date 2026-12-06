@@ -78,9 +78,9 @@ __device__ inline float4 clipIntersection(float4 a, float4 b, float da, float db
 }
 
 __device__ inline int clipPolygonAgainstPlane(
-    const float4* const input,
+    const float4* const __restrict__ input,
     const int size,
-    float4* const output,
+    float4* const __restrict__ output,
     const int plane)
 {
     int count = 0;
