@@ -31,9 +31,44 @@ __device__ bool bvh_closest_hit(
     const int rootIndex = 0;
     const int leafStart = (int)nfaces - 1;
 
-    // TODO implement BVH travering (with stack, don't use recursion)
+    float temp_T;
+    float temp_U;
+    float temp_V;
+    bool intersection = false;
 
-    return false; // no intersections found
+    int stack[64];
+    int sp = 0;
+    stack[sp++] = rootIndex;
+    while (sp > 0) {
+        const int current = stack[--sp];
+        if (current >= leafStart) {
+            const unsigned int tri = leafTriIndices[current - leafStart];
+            const uint3 face = loadFace(faces, tri);
+            const float3 a = loadVertex(vertices, face.x);
+            const float3 b = loadVertex(vertices, face.y);
+            const float3 c = loadVertex(vertices, face.z);
+            if (intersect_ray_triangle(orig, dir, a, b, c, tMin, outT, false, temp_T, temp_U, temp_V)) {
+                intersection = true;
+                outT = temp_T;
+                outU = temp_U;
+                outV = temp_V;
+                outFaceId = (int)tri;
+            }
+        } else {
+            const BVHNodeGPU node = nodes[current];
+            float tNear, tFar;
+            if (intersect_ray_aabb(orig, dir, nodes[node.leftChildIndex].aabb, tMin, outT, tNear, tFar)) {
+                curassert(sp < 64, 734512341);
+                stack[sp++] = (int)node.leftChildIndex;
+            }
+            if (intersect_ray_aabb(orig, dir, nodes[node.rightChildIndex].aabb, tMin, outT, tNear, tFar)) {
+                curassert(sp < 64, 734512342);
+                stack[sp++] = (int)node.rightChildIndex;
+            }
+        }
+    }
+
+    return intersection;
 }
 
 // BVH traversal: any hit (for AO rays)
@@ -51,7 +86,41 @@ __device__ bool any_hit_from(
     const int rootIndex = 0;
     const int leafStart = (int)nfaces - 1;
 
-    // TODO implement BVH travering (with stack, don't use recursion)
+    const float tMin = 1e-4f;
+    const float tMax = FLT_MAX;
+
+    float temp_T;
+    float temp_U;
+    float temp_V;
+
+    int stack[64];
+    int sp = 0;
+    stack[sp++] = rootIndex;
+    while (sp > 0) {
+        const int current = stack[--sp];
+        if (current >= leafStart) {
+            const unsigned int tri = leafTriIndices[current - leafStart];
+            if ((int)tri == ignore_face) continue;
+            const uint3 face = loadFace(faces, tri);
+            const float3 a = loadVertex(vertices, face.x);
+            const float3 b = loadVertex(vertices, face.y);
+            const float3 c = loadVertex(vertices, face.z);
+            if (intersect_ray_triangle(orig, dir, a, b, c, tMin, tMax, false, temp_T, temp_U, temp_V)) {
+                return true;
+            }
+        } else {
+            const BVHNodeGPU node = nodes[current];
+            float tNear, tFar;
+            if (intersect_ray_aabb(orig, dir, nodes[node.leftChildIndex].aabb, tMin, tMax, tNear, tFar)) {
+                curassert(sp < 64, 734512343);
+                stack[sp++] = (int)node.leftChildIndex;
+            }
+            if (intersect_ray_aabb(orig, dir, nodes[node.rightChildIndex].aabb, tMin, tMax, tNear, tFar)) {
+                curassert(sp < 64, 734512344);
+                stack[sp++] = (int)node.rightChildIndex;
+            }
+        }
+    }
 
     return false; // no intersections found
 }

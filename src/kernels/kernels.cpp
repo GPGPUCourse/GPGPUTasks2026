@@ -37,6 +37,15 @@ void ray_tracing_render_using_lbvh(const gpu::WorkSize &workSize,
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
 }
+void build_lbvh(
+    const gpu::gpu_mem_32f &vertices, const gpu::gpu_mem_32u &faces, unsigned int nfaces,
+    gpu::shared_device_buffer_typed<BVHNodeGPU> &nodes, gpu::gpu_mem_32u &leafTriIndices,
+    gpu::gpu_mem_32u &codes, gpu::gpu_mem_32u &codes_sorted, gpu::gpu_mem_32u &ids,
+    gpu::gpu_mem_32u &parents, gpu::gpu_mem_32u &flags, gpu::gpu_mem_32u &bbox,
+    gpu::gpu_mem_32u &sort_tmp)
+{
+    rassert(false, 54623523412413);
+}
 } // namespace cuda
 #endif
 
