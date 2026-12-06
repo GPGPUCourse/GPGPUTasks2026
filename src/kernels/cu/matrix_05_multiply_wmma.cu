@@ -167,18 +167,32 @@ __global__ void matrix_multiply_wmma(
 
     // Store accumulated result to global memory
     if (row_start + WMMA_M * WMMA_A_BOX_DIM_Y <= h && col_start + WMMA_N * WMMA_B_BOX_DIM_X <= w) {
-        int row_start = tile_row * WMMA_M;
-        int col_start = tile_col * WMMA_N;
+        const int row_start = tile_row * WMMA_M;
+        const int col_start = tile_col * WMMA_N;
+
+        float* res_buf = reinterpret_cast<float*>(b_half[warp_id]);
 
         #pragma unroll
         for (int i = 0; i < WMMA_A_BOX_DIM_Y; ++i) {
+            __syncwarp();
+
+            #pragma unroll
             for (int j = 0; j < WMMA_B_BOX_DIM_X; ++j) {
-                int row = row_start + i * WMMA_M;
-                int col = col_start + j * WMMA_N;
-                
-                wmma::store_matrix_sync(c + w * row + col, acc_frag[i][j], w, wmma::mem_row_major);
+                wmma::store_matrix_sync(&res_buf[j * WMMA_N], acc_frag[i][j], C_BOX_WIDTH, wmma::mem_row_major);
             }
-        }
+
+            __syncwarp();
+
+            for (int pos = lane_id; pos < WMMA_M * C_BOX_WIDTH; pos += WARP_SIZE) {
+                const int row = pos / C_BOX_WIDTH;
+                const int col = pos % C_BOX_WIDTH;
+
+                const int global_row = row_start + i * WMMA_M + row;
+                const int global_col = col_start + col;
+
+                c[w * global_row + global_col] = res_buf[pos];
+            }
+        }        
     }
 }
 

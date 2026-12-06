@@ -22,14 +22,19 @@
 #define WMMA_A_BOX_DIM_Y (WARP_SIZE / WMMA_M)
 #define WMMA_B_BOX_DIM_X (WARP_SIZE / WMMA_N)
 #define WMMA_B_BOX_DIM_Y (WARP_SIZE / WMMA_K)
+#define WMMA_C_BOX_DIM_X (WARP_SIZE / WMMA_N)
+#define WMMA_C_BOX_DIM_Y (WARP_SIZE / WMMA_M)
 
 #define A_BOX_WIDTH (WMMA_A_BOX_DIM_X * WMMA_K)
 #define A_BOX_HEIGHT (WMMA_A_BOX_DIM_Y * WMMA_M)
 #define B_BOX_WIDTH (WMMA_B_BOX_DIM_X * WMMA_N)
 #define B_BOX_HEIGHT (WMMA_B_BOX_DIM_Y * WMMA_K)
+#define C_BOX_WIDTH (WMMA_C_BOX_DIM_X * WMMA_N)
+#define C_BOX_HEIGHT (WMMA_C_BOX_DIM_Y * WMMA_M)
 
 #define A_BOX_SIZE (A_BOX_HEIGHT * A_BOX_WIDTH)
 #define B_BOX_SIZE (B_BOX_HEIGHT * B_BOX_WIDTH)
+#define C_BOX_SIZE (C_BOX_HEIGHT * C_BOX_WIDTH)
 
 #define RASSERT_ENABLED 0 // disabled by default, enable for debug by changing 0 to 1, disable before performance evaluation/profiling/commiting
 
