@@ -27,6 +27,10 @@ __global__ void matrix_multiply_wmma(
     wmma::fragment<wmma::matrix_b, WMMA_M, WMMA_N, WMMA_K, __half, wmma::row_major> b_frag[WMMA_B_BOX_DIM_Y][WMMA_B_BOX_DIM_X];
     wmma::fragment<wmma::accumulator, WMMA_M, WMMA_N, WMMA_K, float> acc_frag[WMMA_A_BOX_DIM_Y][WMMA_B_BOX_DIM_X];
     
+    // flags shows whether fragment was loaded or not; will be filled later
+    bool a_frag_loaded[WMMA_A_BOX_DIM_Y][WMMA_A_BOX_DIM_X];
+    bool b_frag_loaded[WMMA_B_BOX_DIM_Y][WMMA_B_BOX_DIM_X];
+
     // Warp index within the block
     const int warp_id = threadIdx.x / WARP_SIZE; 
     // Lane index within the warp
@@ -94,30 +98,45 @@ __global__ void matrix_multiply_wmma(
             // __syncthreads();
             __syncwarp();
 
+            // fill them with falses
+            for (int i = 0; i < WMMA_A_BOX_DIM_Y; ++i)
+                for (int j = 0; j < WMMA_A_BOX_DIM_X; ++j)
+                    a_frag_loaded[i][j] = 0;
+            for (int i = 0; i < WMMA_B_BOX_DIM_Y; ++i)
+                for (int j = 0; j < WMMA_B_BOX_DIM_X; ++j)
+                    b_frag_loaded[i][j] = 0;
+
+            // Perform all the matrix multiplications and accumulate the results into acc_frag
             #pragma unroll
             for (int i = 0; i < WMMA_A_BOX_DIM_Y; ++i) {
                 for (int j = 0; j < WMMA_B_BOX_DIM_X; ++j) {
-                    for (int l = 0; l < WMMA_A_BOX_DIM_X; ++l) {
-                        // calculate a_half offsets
-                        int row_offset = i * WMMA_M;
-                        int col_offset = l * WMMA_K;
+                    for (int l = 0; l < WMMA_A_BOX_DIM_X; ++l) {    
+                        if (!a_frag_loaded[i][l]) {
+                            // calculate a_half offsets
+                            const int row_offset = i * WMMA_M;
+                            const int col_offset = l * WMMA_K;
 
-                        // Load the casted to 'half' A box tile into WMMA fragments
-                        wmma::load_matrix_sync(a_frag[i][l], &a_half[row_offset][col_offset], A_BOX_WIDTH);
+                            // Load the casted to 'half' A box tile into WMMA fragments
+                            wmma::load_matrix_sync(a_frag[i][l], &a_half[row_offset][col_offset], A_BOX_WIDTH);
 
-                        // calculate b_half offsets
-                        row_offset = l * WMMA_K;
-                        col_offset = j * WMMA_N;
+                            // mark as loaded
+                            a_frag_loaded[i][l] = true;
+                        }
 
-                        // Load the casted to 'half' A box tile into WMMA fragments
-                        wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][row_offset][col_offset], B_BOX_WIDTH);
-                        
+                        if (!b_frag_loaded[l][j]) {
+                            // calculate b_half offsets
+                            const int row_offset = l * WMMA_K;
+                            const int col_offset = j * WMMA_N;
+
+                            // Load the casted to 'half' A box tile into WMMA fragments
+                            wmma::load_matrix_sync(b_frag[l][j], &b_half[warp_id][row_offset][col_offset], B_BOX_WIDTH);
+
+                            // mark as loaded
+                            b_frag_loaded[l][j] = true;
+                        }
+
                         // Perform the matrix multiplication and accumulate the result into acc_frag
                         wmma::mma_sync(acc_frag[i][j], a_frag[i][l], b_frag[l][j], acc_frag[i][j]);
-
-                        // if (!(i == WMMA_A_BOX_DIM_Y-1 && j == WMMA_B_BOX_DIM_X-1 && l == WMMA_A_BOX_DIM_X-1)) {
-                        //     __syncwarp();
-                        // }
                     }
                 }
             }
