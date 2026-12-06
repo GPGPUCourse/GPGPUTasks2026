@@ -49,7 +49,7 @@ void run(int argc, char** argv)
     // TODO 000 P.S. если вы выбрали CUDA - не забудьте установить CUDA SDK и добавить -DGPU_CUDA_SUPPORT=ON в CMake options
     // TODO 010 P.S. так же в случае CUDA - добавьте в CMake options (НЕ меняйте сами CMakeLists.txt чтобы не менять окружение тестирования):
     // TODO 010 "-DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_FLAGS=-lineinfo" (первое - чтобы включить поддержку WMMA, второе - чтобы compute-sanitizer и профилировщик знали номера строк кернела)
-    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeCUDA; // можете использовать любое API (в т.ч. Vulkan compute shader)
+    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeOpenCL; // можете использовать любое API (в т.ч. Vulkan compute shader)
     std::string sw_context_name = api_for_sw_rasterization == gpu::Context::TypeOpenCL ? "OpenCL" : api_for_sw_rasterization == gpu::Context::TypeCUDA ? "CUDA" : "Vulkan";
     std::cout << "[SW GPGPU] API for software GPGPU rasterization: " << sw_context_name << std::endl;
     // OpenCL - рекомендуется как вариант по умолчанию, можно выполнять на CPU, есть printf, есть аналог valgrind/cuda-memcheck - https://github.com/jrprice/Oclgrind
@@ -61,6 +61,7 @@ void run(int argc, char** argv)
 
     // Это вычислительные кернелы с нашей software (программную) реализацией растеризации на GPGPU
     ocl::KernelSource ocl_sw_rasterize_normals(ocl::getSWRasterizeNormals());
+    ocl::KernelSource ocl_sw_rasterize_large(ocl::getSWRasterizeNormals(), "sw_rasterize_large");
     avk2::KernelSource vk_sw_rasterize_normals(avk2::getSWRasterizeNormals());
 
     // Это вершинный + фрагментный шейдеры которые позволят получить hardware baseline растеризации (мы используем Vulkan API, но альтернативно это мог бы быть OpenGL)
@@ -172,7 +173,7 @@ void run(int argc, char** argv)
         }
 
         // Аппаратная (hardware) растеризация Vulkan с вершинным и фрагментным шейдерами
-        {
+        if (device.supports_vulkan) {
             std::cout << "___________________" << std::endl;
             timer hw_total_t;
             gpu::Context hw_context = activateContext(device, gpu::Context::TypeVulkan);
@@ -232,6 +233,10 @@ void run(int argc, char** argv)
                       << to_percent(hw_others_time, hw_total_time) << " others" << std::endl;
         }
 
+        if (!device.supports_vulkan) {
+            std::cout << "Vulkan rasterization unavailable on the selected device" << std::endl;
+        }
+
         // Программная (software) растеризация на GPGPU
         {
             std::cout << "___________________" << std::endl;
@@ -263,6 +268,14 @@ void run(int argc, char** argv)
             } params{projection, nfaces, narrow_cast<int>(width), narrow_cast<int>(height)};
             static_assert(sizeof(PushConstants) == 76);
 
+            constexpr unsigned int large_triangle_capacity = 65536;
+            // Three screen vertices of three 32-bit fields each, plus packed color.
+            gpu::gpu_mem_32u large_triangles, large_triangle_count;
+            if (sw_context.type() == gpu::Context::TypeOpenCL) {
+                large_triangles.resizeN(10 * large_triangle_capacity);
+                large_triangle_count.resizeN(1);
+            }
+
             double cleaning_framebuffers_time = 0.0;
             std::vector<double> render_times;
             for (int iter = 0; iter < niters; ++iter) {
@@ -271,9 +284,17 @@ void run(int argc, char** argv)
                 cleaning_framebuffers_time += cleaning_framebuffers_t.elapsed();
 
                 if (sw_context.type() == gpu::Context::TypeOpenCL) {
+                    const unsigned int zero = 0;
+                    large_triangle_count.writeN(&zero, 1);
                     timer t;
-                    ocl_sw_rasterize_normals.exec(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(),
-                                                  projection, nfaces, params.width, params.height);
+                    ocl_sw_rasterize_normals.execAsynchronized(
+                        work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(),
+                        projection, nfaces, params.width, params.height,
+                        large_triangles, large_triangle_count, large_triangle_capacity);
+                    ocl_sw_rasterize_large.exec(
+                        gpu::WorkSize(GROUP_SIZE, 256 * GROUP_SIZE),
+                        large_triangles, large_triangle_count, framebuffer_normals_gpu.clmem(),
+                        params.width, params.height, large_triangle_capacity);
                     render_times.push_back(1000.0 * t.elapsed());
                 } else if (sw_context.type() == gpu::Context::TypeVulkan) {
                     auto &vk = *sw_context.vk();
@@ -363,7 +384,8 @@ void run(int argc, char** argv)
               << " ms (all " << stats::vectorToString(hw_vulkan_rasterization_times_ms) << ")" << std::endl;
     std::cout << "Total [SW GPGPU]  rasterization avg time: " << stats::avg(sw_gpu_rasterization_times_ms)
               << " ms (all " << stats::vectorToString(sw_gpu_rasterization_times_ms) << ")" << std::endl;
-    std::cout << "HW->SW slowdown: x" << stats::avg(sw_gpu_rasterization_times_ms) / stats::avg(hw_vulkan_rasterization_times_ms) << std::endl;
+    if (!hw_vulkan_rasterization_times_ms.empty())
+        std::cout << "HW->SW slowdown: x" << stats::avg(sw_gpu_rasterization_times_ms) / stats::avg(hw_vulkan_rasterization_times_ms) << std::endl;
 }
 
 int main(int argc, char** argv)
