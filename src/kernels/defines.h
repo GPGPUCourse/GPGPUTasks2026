@@ -15,6 +15,9 @@
 #define WMMA_N 16
 #define WMMA_K 16
 
+#define A_FRAG_SIZE (WMMA_M * WMMA_K)
+#define B_FRAG_SIZE (WMMA_K * WMMA_N)
+
 #define WMMA_A_BOX_DIM_X (WARP_SIZE / WMMA_K)
 #define WMMA_A_BOX_DIM_Y (WARP_SIZE / WMMA_M)
 #define WMMA_B_BOX_DIM_X (WARP_SIZE / WMMA_N)

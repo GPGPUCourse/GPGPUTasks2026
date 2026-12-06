@@ -38,7 +38,7 @@ __global__ void matrix_multiply_wmma(
 
     // for future casting from float to half within shared memory
     // size should be 32 x 32
-    __shared__ __align__(WARP_SIZE) __half a_half[A_BOX_HEIGHT][A_BOX_WIDTH];
+    __shared__ __align__(WARP_SIZE) __half a_half[A_BOX_HEIGHT * A_BOX_WIDTH];
     // size should be 32 x 32 x WMMA_WARPS_PER_BLOCK
     __shared__ __align__(WARP_SIZE) __half b_half[WMMA_WARPS_PER_BLOCK][B_BOX_HEIGHT][B_BOX_WIDTH];
 
@@ -77,10 +77,19 @@ __global__ void matrix_multiply_wmma(
             // ---------------------------------------------------
             // Load a tile into shared memory by all thread block
             for (int pos = threadIdx.x; pos < A_BOX_SIZE; pos += blockDim.x) {
-                int row = pos / A_BOX_WIDTH;
-                int col = pos % A_BOX_WIDTH;
+                const int row = pos / A_BOX_WIDTH;
+                const int col = pos % A_BOX_WIDTH;
+                
+                const int box_row_by_frags = row / WMMA_M;
+                const int box_col_by_frags = col / WMMA_K; 
+                
+                const int frag_row = row % WMMA_M;
+                const int frag_col = col % WMMA_K;
 
-                a_half[row][col] = __float2half(a[(row_start + row) * k + (i_start + col)]);
+                const int prev_frags_total = box_row_by_frags * A_BOX_WIDTH * WMMA_M + box_col_by_frags * A_FRAG_SIZE;
+                const int offset = prev_frags_total + frag_row * WMMA_K + frag_col;
+
+                a_half[offset] = __float2half(a[(row_start + row) * k + (i_start + col)]);
             }
 
             __syncthreads();
@@ -112,12 +121,11 @@ __global__ void matrix_multiply_wmma(
                 for (int j = 0; j < WMMA_B_BOX_DIM_X; ++j) {
                     for (int l = 0; l < WMMA_A_BOX_DIM_X; ++l) {    
                         if (!a_frag_loaded[i][l]) {
-                            // calculate a_half offsets
-                            const int row_offset = i * WMMA_M;
-                            const int col_offset = l * WMMA_K;
+                            // calculate a_half offset
+                            const int offset = (i * WMMA_A_BOX_DIM_X + l) * A_FRAG_SIZE;
 
                             // Load the casted to 'half' A box tile into WMMA fragments
-                            wmma::load_matrix_sync(a_frag[i][l], &a_half[row_offset][col_offset], A_BOX_WIDTH);
+                            wmma::load_matrix_sync(a_frag[i][l], &a_half[offset], WMMA_K);
 
                             // mark as loaded
                             a_frag_loaded[i][l] = true;
@@ -161,13 +169,8 @@ __global__ void matrix_multiply_wmma(
                 int col = col_start + j * WMMA_N;
                 
                 wmma::store_matrix_sync(c + w * row + col, acc_frag[i][j], w, wmma::mem_row_major);
-                
-                // if (!(i == WMMA_A_BOX_DIM_Y-1 && j == WMMA_B_BOX_DIM_X-1)) {
-                //     __syncwarp();
-                // }
             }
         }
-
     }
 }
 
