@@ -11,6 +11,7 @@
 
 #include "io/camera_reader.h"
 #include "io/scene_reader.h"
+#include "libgpu/opencl/engine.h"
 
 #include <filesystem>
 
@@ -49,7 +50,7 @@ void run(int argc, char** argv)
     // TODO 000 P.S. если вы выбрали CUDA - не забудьте установить CUDA SDK и добавить -DGPU_CUDA_SUPPORT=ON в CMake options
     // TODO 010 P.S. так же в случае CUDA - добавьте в CMake options (НЕ меняйте сами CMakeLists.txt чтобы не менять окружение тестирования):
     // TODO 010 "-DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_FLAGS=-lineinfo" (первое - чтобы включить поддержку WMMA, второе - чтобы compute-sanitizer и профилировщик знали номера строк кернела)
-    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeCUDA; // можете использовать любое API (в т.ч. Vulkan compute shader)
+    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeOpenCL; // можете использовать любое API (в т.ч. Vulkan compute shader)
     std::string sw_context_name = api_for_sw_rasterization == gpu::Context::TypeOpenCL ? "OpenCL" : api_for_sw_rasterization == gpu::Context::TypeCUDA ? "CUDA" : "Vulkan";
     std::cout << "[SW GPGPU] API for software GPGPU rasterization: " << sw_context_name << std::endl;
     // OpenCL - рекомендуется как вариант по умолчанию, можно выполнять на CPU, есть printf, есть аналог valgrind/cuda-memcheck - https://github.com/jrprice/Oclgrind
@@ -60,7 +61,12 @@ void run(int argc, char** argv)
     //          кроме того используемая библиотека поддерживает rassert-проверки (своеобразные инварианты с уникальным числом) на видеокарте для Vulkan
 
     // Это вычислительные кернелы с нашей software (программную) реализацией растеризации на GPGPU
-    ocl::KernelSource ocl_sw_rasterize_normals(ocl::getSWRasterizeNormals());
+    ocl::KernelSource ocl_count_tiles{ocl::getSWRasterizeNormals()};
+    ocl::KernelSource ocl_scan_tile_counts{ocl::getSWRasterizeNormals(), "scan_tile_counts"};
+    ocl::KernelSource ocl_scan_tile_block_sums{ocl::getSWRasterizeNormals(), "scan_tile_block_sums"};
+    ocl::KernelSource ocl_add_tile_block_offsets{ocl::getSWRasterizeNormals(), "add_tile_block_offsets"};
+    ocl::KernelSource ocl_fill_tile_lists{ocl::getSWRasterizeNormals(), "fill_tile_lists"};
+    ocl::KernelSource ocl_rasterize_tiles{ocl::getSWRasterizeNormals(), "rasterize_tiles"};
     avk2::KernelSource vk_sw_rasterize_normals(avk2::getSWRasterizeNormals());
 
     // Это вершинный + фрагментный шейдеры которые позволят получить hardware baseline растеризации (мы используем Vulkan API, но альтернативно это мог бы быть OpenGL)
@@ -237,10 +243,6 @@ void run(int argc, char** argv)
             std::cout << "___________________" << std::endl;
             timer sw_total_t;
             gpu::Context sw_context = activateContext(device, api_for_sw_rasterization);
-            if (sw_context.type() == gpu::Context::TypeOpenCL) {
-                rassert(sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics"),
-                        "The selected OpenCL device must support cl_khr_int64_base_atomics");
-            }
 
             // Аллоцируем буферы в VRAM. Каждый пиксель хранит глубину и RGB в одном 64-битном слове.
             static_assert(sizeof(point3f) == 3 * sizeof(float));
@@ -248,6 +250,24 @@ void run(int argc, char** argv)
             gpu::gpu_mem_32f vertices_gpu(3 * size_t(nvertices));
             gpu::gpu_mem_32u faces_gpu(3 * size_t(nfaces));
             gpu::gpu_mem_64u framebuffer_normals_gpu(npixels);
+
+            constexpr size_t tile_size = 8;
+            const size_t tiles_x = div_ceil(size_t(width), tile_size);
+            const size_t tiles_y = div_ceil(size_t(height), tile_size);
+            const gpu::WorkSize raster_work_size(tile_size, tile_size, width, height);
+            gpu::gpu_mem_32u tile_counts{tiles_x * tiles_y};
+            gpu::gpu_mem_64u tile_offsets;
+            gpu::gpu_mem_32u triangle_ids;
+            std::vector<gpu::gpu_mem_64u> scan_levels;
+            if (sw_context.type() == gpu::Context::TypeOpenCL) {
+                tile_offsets.resizeN(tile_counts.number() + 1);
+                size_t block_count = div_ceil(tile_counts.number(), size_t(GROUP_SIZE));
+                scan_levels.emplace_back(block_count);
+                while (block_count > 1) {
+                    block_count = div_ceil(block_count, size_t(GROUP_SIZE));
+                    scan_levels.emplace_back(block_count);
+                }
+            }
 
             // Прогружаем входные данные по PCI-E шине: CPU RAM -> GPU VRAM
             timer pcie_writing_t;
@@ -272,8 +292,44 @@ void run(int argc, char** argv)
 
                 if (sw_context.type() == gpu::Context::TypeOpenCL) {
                     timer t;
-                    ocl_sw_rasterize_normals.exec(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(),
-                                                  projection, nfaces, params.width, params.height);
+                    tile_counts.fill(0u);
+                    ocl_count_tiles.exec(work_size, vertices_gpu, faces_gpu, projection,
+                                         nfaces, params.width, params.height, tile_counts);
+
+                    const uint64_t tile_count = tile_counts.number();
+                    const gpu::WorkSize scan_work_size(GROUP_SIZE, tile_count);
+                    ocl_scan_tile_counts.exec(scan_work_size, tile_counts, tile_offsets.clmem(),
+                                              scan_levels.front().clmem(), tile_count);
+                    for (size_t level = 1; level < scan_levels.size(); ++level) {
+                        const auto &sums = scan_levels[level - 1];
+                        const uint64_t count = sums.number();
+                        ocl_scan_tile_block_sums.exec(gpu::WorkSize(GROUP_SIZE, count), sums.clmem(),
+                                                      scan_levels[level].clmem(), count);
+                    }
+                    for (size_t level = scan_levels.size() - 1; level > 1; --level) {
+                        const auto &sums = scan_levels[level - 2];
+                        const uint64_t count = sums.number();
+                        ocl_add_tile_block_offsets.exec(gpu::WorkSize(GROUP_SIZE, count), sums.clmem(),
+                                                        scan_levels[level - 1].clmem(), count, 0u);
+                    }
+                    if (scan_levels.size() > 1) {
+                        ocl_add_tile_block_offsets.exec(scan_work_size, tile_offsets.clmem(),
+                                                        scan_levels.front().clmem(), tile_count, 1u);
+                    }
+
+                    uint64_t total = 0;
+                    tile_offsets.readN(&total, 1, tile_count);
+                    triangle_ids.resizeN(narrow_cast<size_t>(total));
+                    if (triangle_ids.number() != 0) {
+                        tile_counts.fill(0u);
+                        ocl_fill_tile_lists.exec(work_size, vertices_gpu, faces_gpu, projection,
+                                                 nfaces, params.width, params.height,
+                                                 tile_counts, tile_offsets.clmem(), triangle_ids);
+                        ocl_rasterize_tiles.exec(raster_work_size, vertices_gpu, faces_gpu,
+                                                 projection, params.width, params.height,
+                                                 tile_offsets.clmem(), triangle_ids,
+                                                 framebuffer_normals_gpu.clmem());
+                    }
                     render_times.push_back(1000.0 * t.elapsed());
                 } else if (sw_context.type() == gpu::Context::TypeVulkan) {
                     auto &vk = *sw_context.vk();
