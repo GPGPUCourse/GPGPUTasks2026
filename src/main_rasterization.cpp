@@ -242,13 +242,22 @@ void run(int argc, char** argv)
             const bool use_vulkan = sw_context.type() == gpu::Context::TypeVulkan;
             const bool use_split_depth_test = use_opencl &&
                 !sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics");
+            bool use_tiled_rasterizer = use_opencl;
 
+            const auto &opencl_program = ocl::getSWRasterizeNormals(use_split_depth_test);
             ocl::KernelSource ocl_sw_rasterize_normals(
-                ocl::getSWRasterizeNormals(use_split_depth_test),
+                opencl_program,
                 "sw_rasterize_normals");
+            ocl::KernelSource ocl_rasterize_normal_tiles(
+                opencl_program,
+                "rasterize_normal_tiles");
+            ocl::RasterizationTileLists tile_lists;
 
             if (use_split_depth_test) {
                 std::cout << "[SW OpenCL] Using two passes with 32-bit atomics" << std::endl;
+            }
+            if (use_opencl) {
+                std::cout << "[SW OpenCL] Using tiled rasterization" << std::endl;
             }
             if (use_vulkan) {
                 const auto features = sw_context.vk()->getPhysicalDevice()
@@ -277,6 +286,7 @@ void run(int argc, char** argv)
             const double pcie_writing_time = pcie_writing_t.elapsed();
 
             const gpu::WorkSize work_size(GROUP_SIZE, nfaces);
+            const gpu::WorkSize tile_work_size(RASTER_TILE_SIZE, RASTER_TILE_SIZE, width, height);
             struct PushConstants {
                 ProjectionGPU projection;
                 unsigned int nfaces;
@@ -296,33 +306,64 @@ void run(int argc, char** argv)
                 }
                 cleaning_framebuffers_time += cleaning_framebuffers_t.elapsed();
 
-                if (use_split_depth_test) {
+                if (use_opencl) {
                     timer t;
-                    for (const unsigned int write_depth : {1u, 0u}) {
+                    if (use_tiled_rasterizer) {
+                        use_tiled_rasterizer = tile_lists.build(
+                            vertices_gpu, faces_gpu, projection, nfaces, params.width, params.height);
+                        if (!use_tiled_rasterizer) {
+                            std::cout << "[SW OpenCL] Tile lists unavailable, using the baseline" << std::endl;
+                        }
+                    }
+
+                    const unsigned int skip_tiled_triangles = use_tiled_rasterizer;
+                    if (use_split_depth_test) {
+                        for (const unsigned int write_depth : {1u, 0u}) {
+                            ocl_sw_rasterize_normals.exec(
+                                work_size,
+                                vertices_gpu,
+                                faces_gpu,
+                                framebuffer_depth_gpu,
+                                framebuffer_color_gpu,
+                                write_depth,
+                                skip_tiled_triangles,
+                                projection,
+                                nfaces,
+                                params.width,
+                                params.height);
+                        }
+                    } else {
                         ocl_sw_rasterize_normals.exec(
                             work_size,
                             vertices_gpu,
                             faces_gpu,
-                            framebuffer_depth_gpu,
-                            framebuffer_color_gpu,
-                            write_depth,
+                            framebuffer_normals_gpu.clmem(),
+                            skip_tiled_triangles,
                             projection,
                             nfaces,
                             params.width,
                             params.height);
                     }
-                    render_times.push_back(1000.0 * t.elapsed());
-                } else if (use_opencl) {
-                    timer t;
-                    ocl_sw_rasterize_normals.exec(
-                        work_size,
-                        vertices_gpu,
-                        faces_gpu,
-                        framebuffer_normals_gpu.clmem(),
-                        projection,
-                        nfaces,
-                        params.width,
-                        params.height);
+                    if (use_tiled_rasterizer) {
+                        const cl_mem tile_framebuffer = use_split_depth_test
+                            ? framebuffer_depth_gpu.clmem()
+                            : framebuffer_normals_gpu.clmem();
+                        const cl_mem tile_color_buffer = use_split_depth_test ? framebuffer_color_gpu.clmem() : nullptr;
+                        const auto tile_colors = use_split_depth_test
+                            ? ocl::KernelSource::Arg(tile_color_buffer)
+                            : ocl::KernelSource::Arg();
+                        ocl_rasterize_normal_tiles.exec(
+                            tile_work_size,
+                            vertices_gpu,
+                            faces_gpu,
+                            projection,
+                            params.width,
+                            params.height,
+                            tile_lists.tileOffsets(),
+                            tile_lists.triangleIds(),
+                            tile_framebuffer,
+                            tile_colors);
+                    }
                     render_times.push_back(1000.0 * t.elapsed());
                 } else if (use_vulkan) {
                     auto &vk = *sw_context.vk();

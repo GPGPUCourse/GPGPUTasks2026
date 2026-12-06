@@ -129,6 +129,31 @@ static inline bool prepareScreenTriangle(
     return true;
 }
 
+static inline bool usesTiles(ScreenTriangle triangle)
+{
+    const int column_count = triangle.end_column - triangle.first_column;
+    const int row_count = triangle.end_row - triangle.first_row;
+    return column_count > 0 && row_count > 0 &&
+        (size_t)column_count * row_count > RASTER_TILE_MIN_PIXELS;
+}
+
+static inline float triangleRowDepth(ScreenTriangle triangle, int sample_y)
+{
+    return fma(
+        triangle.depth_per_subpixel_y,
+        (float)(sample_y - triangle.first_vertex.y),
+        triangle.first_vertex.z);
+}
+
+static inline float triangleFragmentDepth(ScreenTriangle triangle, int sample_x, float row_depth)
+{
+    const float depth = fma(
+        triangle.depth_per_subpixel_x,
+        (float)(sample_x - triangle.first_vertex.x),
+        row_depth);
+    return depth > 0.0f ? min(1.0f, depth) : 0.0f;
+}
+
 static inline int floorQuotient(long n, long d, long *remainder)
 {
     int q = (int)(n / d);
@@ -229,6 +254,7 @@ static inline void rasterizeScreenTriangle(
     int width,
     int height,
     uint color,
+    bool skip_tiled_triangles,
     Framebuffer framebuffer)
 {
     ScreenTriangle triangle;
@@ -241,6 +267,11 @@ static inline void rasterizeScreenTriangle(
         &triangle);
 
     if (!has_area) {
+        return;
+    }
+
+    const bool skip_triangle = skip_tiled_triangles && usesTiles(triangle);
+    if (skip_triangle) {
         return;
     }
 
@@ -277,23 +308,15 @@ static inline void rasterizeScreenTriangle(
         }
 
         // Top-left fill rule: [left, right), pixel centers at .5.
-        const float row_depth = fma(
-            triangle.depth_per_subpixel_y,
-            (float)(y * SUBPIXEL + HALF_PIXEL - first_vertex.y),
-            first_vertex.z);
+        const float row_depth = triangleRowDepth(triangle, y * SUBPIXEL + HALF_PIXEL);
 
         for (int x = left; x < right; ++x) {
-            const float depth = fma(
-                triangle.depth_per_subpixel_x,
-                (float)(x * SUBPIXEL + HALF_PIXEL - first_vertex.x),
+            const float depth = triangleFragmentDepth(
+                triangle,
+                x * SUBPIXEL + HALF_PIXEL,
                 row_depth);
 
-            writeFragment(
-                framebuffer,
-                (size_t)y * width + x,
-                depth > 0.0f
-                    ? min(1.0f, depth)
-                    : 0.0f, color);
+            writeFragment(framebuffer, (size_t)y * width + x, depth, color);
         }
     }
 }
@@ -348,6 +371,7 @@ static inline void rasterizeTriangle(
     int width,
     int height,
     uint color,
+    bool skip_tiled_triangles,
     Framebuffer framebuffer)
 {
     const uint clip_mask = triangleClipMask(a, b, c);
@@ -363,6 +387,7 @@ static inline void rasterizeTriangle(
             width,
             height,
             color,
+            skip_tiled_triangles,
             framebuffer);
         return;
     }
@@ -413,6 +438,7 @@ static inline void rasterizeTriangle(
             width,
             height,
             color,
+            false,
             framebuffer);
     }
 }
@@ -427,6 +453,7 @@ __kernel void sw_rasterize_normals(
 #else
     __global ulong *packed,
 #endif
+    uint skip_tiled_triangles,
     ProjectionGPU projection,
     uint nfaces,
     int width,
@@ -458,6 +485,7 @@ __kernel void sw_rasterize_normals(
         width,
         height,
         color,
+        skip_tiled_triangles != 0,
         framebuffer);
 }
 
@@ -511,12 +539,7 @@ __kernel void bin_rasterize_triangles(
         return;
     }
 
-    const int column_count = triangle.end_column - triangle.first_column;
-    const int row_count = triangle.end_row - triangle.first_row;
-
-    const bool use_tiles = column_count > 0 && row_count > 0 &&
-        (size_t)column_count * row_count > RASTER_TILE_MIN_PIXELS;
-
+    const bool use_tiles = usesTiles(triangle);
     if (!use_tiles) {
         return;
     }
@@ -544,5 +567,134 @@ __kernel void bin_rasterize_triangles(
                 triangle_ids[offset] = (uint)face_index;
             }
         }
+    }
+}
+
+static inline bool coversEdge(ScreenVertex start, ScreenVertex end, int sample_x, int sample_y)
+{
+    const int edge_x = end.x - start.x;
+    const int edge_y = end.y - start.y;
+    
+    const long side = (long)edge_x * (sample_y - start.y) -
+        (long)edge_y * (sample_x - start.x);
+    
+    const bool includes_boundary = edge_y < 0 || (edge_y == 0 && edge_x > 0);
+    
+    return side > 0 || (side == 0 && includes_boundary);
+}
+
+__attribute__((reqd_work_group_size(RASTER_TILE_SIZE, RASTER_TILE_SIZE, 1)))
+__kernel void rasterize_normal_tiles(
+    __global const float *vertices,
+    __global const uint *faces,
+    ProjectionGPU projection,
+    int width,
+    int height,
+    __global const uint *tile_offsets,
+    __global const uint *triangle_ids,
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+    __global uint *depths,
+    __global uint *colors)
+#else
+    __global ulong *packed)
+#endif
+{
+    const size_t tile_index = get_group_id(1) * get_num_groups(0) + get_group_id(0);
+    const uint first = tile_offsets[tile_index];
+    const uint end = tile_offsets[tile_index + 1];
+
+    if (first == end) {
+        return;
+    }
+
+    const int pixel_x = get_global_id(0);
+    const int pixel_y = get_global_id(1);
+    const bool in_frame = pixel_x < width && pixel_y < height;
+    const size_t pixel_index = (size_t)pixel_y * width + pixel_x;
+    const int sample_x = pixel_x * SUBPIXEL + HALF_PIXEL;
+    const int sample_y = pixel_y * SUBPIXEL + HALF_PIXEL;
+
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+    uint closest_depth = in_frame ? depths[pixel_index] : ~0u;
+    uint closest_color = in_frame ? colors[pixel_index] : ~0u;
+#else
+    const ulong closest_fragment = in_frame ? packed[pixel_index] : ~(ulong)0;
+    uint closest_depth = (uint)(closest_fragment >> 32);
+    uint closest_color = (uint)closest_fragment;
+#endif
+
+    const uint batch_capacity = RASTER_TILE_SIZE * RASTER_TILE_SIZE;
+    const uint local_index = get_local_id(1) * RASTER_TILE_SIZE + get_local_id(0);
+
+    __local ScreenTriangle batch_triangles[RASTER_TILE_SIZE * RASTER_TILE_SIZE];
+    __local uint batch_colors[RASTER_TILE_SIZE * RASTER_TILE_SIZE];
+
+    uint batch_start = first;
+    while (batch_start < end) {
+        const uint batch_size = min(batch_capacity, end - batch_start);
+    
+        if (local_index < batch_size) {
+            const uint3 face = loadFace(faces, triangle_ids[batch_start + local_index]);
+            const float3 first_vertex = loadVertex(vertices, face.x);
+            const float3 second_vertex = loadVertex(vertices, face.y);
+            const float3 third_vertex = loadVertex(vertices, face.z);
+
+            ScreenTriangle triangle = {0};
+
+            prepareScreenTriangle(
+                toScreen(project(projection, first_vertex), width, height),
+                toScreen(project(projection, second_vertex), width, height),
+                toScreen(project(projection, third_vertex), width, height),
+                width, height, &triangle);
+
+            batch_triangles[local_index] = triangle;
+            batch_colors[local_index] = shadeFragment(first_vertex, second_vertex, third_vertex);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+
+        if (in_frame) {
+            for (uint index = 0; index < batch_size; ++index) {
+                const ScreenTriangle triangle = batch_triangles[index];
+                
+                const bool in_triangle_bounds = pixel_x >= triangle.first_column && 
+                    pixel_x < triangle.end_column &&
+                    pixel_y >= triangle.first_row && 
+                    pixel_y < triangle.end_row;
+
+                if (!in_triangle_bounds) {
+                    continue;
+                }
+
+                const bool covers_pixel = coversEdge(triangle.first_vertex, triangle.second_vertex, sample_x, sample_y) &&
+                    coversEdge(triangle.second_vertex, triangle.third_vertex, sample_x, sample_y) &&
+                    coversEdge(triangle.third_vertex, triangle.first_vertex, sample_x, sample_y);
+
+                if (!covers_pixel) {
+                    continue;
+                }
+
+                const float row_depth = triangleRowDepth(triangle, sample_y);
+                const uint depth = as_uint(triangleFragmentDepth(triangle, sample_x, row_depth));
+
+                if (depth < closest_depth) {
+                    closest_depth = depth;
+                    closest_color = batch_colors[index];
+                }
+                else if (depth == closest_depth) {
+                    closest_color = min(closest_color, batch_colors[index]);
+                }
+            }
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        batch_start += batch_size;
+    }
+
+    if (in_frame) {
+#ifdef RASTERIZE_SPLIT_DEPTH_TEST
+        depths[pixel_index] = closest_depth;
+        colors[pixel_index] = closest_color;
+#else
+        packed[pixel_index] = ((ulong)closest_depth << 32) | closest_color;
+#endif
     }
 }
