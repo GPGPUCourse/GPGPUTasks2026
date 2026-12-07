@@ -1,5 +1,5 @@
-#include "rasterization_kernels.cuh"
 #include "rasterization_helpers.cuh"
+#include "rasterization_kernels.cuh"
 
 #include <libgpu/cuda/utils.h>
 
@@ -60,20 +60,25 @@ __global__ void count_tile_triangles(
         return;
 
     const ScreenTriangle& triangle = triangles[triangle_id];
+
     const TileBounds bounds = getTileBounds(triangle, tiles_x, tiles_y);
+    const bool check_edges = bounds.max_x - bounds.min_x > 1 || bounds.max_y - bounds.min_y > 1;
 
     for (int tile_y = bounds.min_y; tile_y <= bounds.max_y; ++tile_y) {
-        const int top = tile_y * TILE_SIZE * SUBPIXEL + SUBPIXEL / 2;
-        const int bottom = (min((tile_y + 1) * TILE_SIZE, height) - 1) * SUBPIXEL + SUBPIXEL / 2;
         for (int tile_x = bounds.min_x; tile_x <= bounds.max_x; ++tile_x) {
-            const int left = tile_x * TILE_SIZE * SUBPIXEL + SUBPIXEL / 2;
-            const int right = (min((tile_x + 1) * TILE_SIZE, width) - 1) * SUBPIXEL + SUBPIXEL / 2;
-            if (!tileMayPassEdge(triangle.a, triangle.b, left, top, right, bottom)
-                || !tileMayPassEdge(triangle.b, triangle.c, left, top, right, bottom)
-                || !tileMayPassEdge(triangle.c, triangle.a, left, top, right, bottom))
-                continue;
-            const int tile_id = tile_y * tiles_x + tile_x;
+            if (check_edges) {
+                const int top = tile_y * TILE_SIZE * SUBPIXEL + SUBPIXEL / 2;
+                const int bottom = (min((tile_y + 1) * TILE_SIZE, height) - 1) * SUBPIXEL + SUBPIXEL / 2;
+                const int left = tile_x * TILE_SIZE * SUBPIXEL + SUBPIXEL / 2;
+                const int right = (min((tile_x + 1) * TILE_SIZE, width) - 1) * SUBPIXEL + SUBPIXEL / 2;
 
+                if (!tileMayPassEdge(triangle.a, triangle.b, left, top, right, bottom)
+                    || !tileMayPassEdge(triangle.b, triangle.c, left, top, right, bottom)
+                    || !tileMayPassEdge(triangle.c, triangle.a, left, top, right, bottom))
+                    continue;
+            }
+
+            const int tile_id = tile_y * tiles_x + tile_x;
             const unsigned int local_index = atomicAdd(&tile_counts[tile_id], 1u);
 
             if constexpr (WRITE) {
