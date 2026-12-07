@@ -376,12 +376,10 @@ public:
 		vk::PhysicalDeviceShaderAtomicInt64Features int64_atomic_features;
 		{
 			const auto supported = physical_device_->getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderAtomicInt64Features>();
-			rassert(supported.get<vk::PhysicalDeviceFeatures2>().features.shaderInt64,
-				"The selected Vulkan device must support shaderInt64");
-			rassert(supported.get<vk::PhysicalDeviceShaderAtomicInt64Features>().shaderBufferInt64Atomics,
-				"The selected Vulkan device must support shaderBufferInt64Atomics");
-			device_enabled_features2.features.setShaderInt64(true);
-			int64_atomic_features.setShaderBufferInt64Atomics(true).setPNext(pNextFeature);
+			device_enabled_features2.features.setShaderInt64(supported.get<vk::PhysicalDeviceFeatures2>().features.shaderInt64);
+			int64_atomic_features.setShaderBufferInt64Atomics(
+				supported.get<vk::PhysicalDeviceShaderAtomicInt64Features>().shaderBufferInt64Atomics);
+			int64_atomic_features.setPNext(pNextFeature);
 			pNextFeature = &int64_atomic_features;
 		}
 

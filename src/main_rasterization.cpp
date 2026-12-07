@@ -49,7 +49,7 @@ void run(int argc, char** argv)
     // TODO 000 P.S. если вы выбрали CUDA - не забудьте установить CUDA SDK и добавить -DGPU_CUDA_SUPPORT=ON в CMake options
     // TODO 010 P.S. так же в случае CUDA - добавьте в CMake options (НЕ меняйте сами CMakeLists.txt чтобы не менять окружение тестирования):
     // TODO 010 "-DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_FLAGS=-lineinfo" (первое - чтобы включить поддержку WMMA, второе - чтобы compute-sanitizer и профилировщик знали номера строк кернела)
-    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeCUDA; // можете использовать любое API (в т.ч. Vulkan compute shader)
+    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeOpenCL; // можете использовать любое API (в т.ч. Vulkan compute shader)
     std::string sw_context_name = api_for_sw_rasterization == gpu::Context::TypeOpenCL ? "OpenCL" : api_for_sw_rasterization == gpu::Context::TypeCUDA ? "CUDA" : "Vulkan";
     std::cout << "[SW GPGPU] API for software GPGPU rasterization: " << sw_context_name << std::endl;
     // OpenCL - рекомендуется как вариант по умолчанию, можно выполнять на CPU, есть printf, есть аналог valgrind/cuda-memcheck - https://github.com/jrprice/Oclgrind
@@ -60,7 +60,6 @@ void run(int argc, char** argv)
     //          кроме того используемая библиотека поддерживает rassert-проверки (своеобразные инварианты с уникальным числом) на видеокарте для Vulkan
 
     // Это вычислительные кернелы с нашей software (программную) реализацией растеризации на GPGPU
-    ocl::KernelSource ocl_sw_rasterize_normals(ocl::getSWRasterizeNormals());
     avk2::KernelSource vk_sw_rasterize_normals(avk2::getSWRasterizeNormals());
 
     // Это вершинный + фрагментный шейдеры которые позволят получить hardware baseline растеризации (мы используем Vulkan API, но альтернативно это мог бы быть OpenGL)
@@ -172,7 +171,7 @@ void run(int argc, char** argv)
         }
 
         // Аппаратная (hardware) растеризация Vulkan с вершинным и фрагментным шейдерами
-        {
+        if (device.supports_vulkan) {
             std::cout << "___________________" << std::endl;
             timer hw_total_t;
             gpu::Context hw_context = activateContext(device, gpu::Context::TypeVulkan);
@@ -230,6 +229,8 @@ void run(int argc, char** argv)
                       << to_percent(hw_rasterization_time, hw_total_time) << " rasterization + "
                       << to_percent(hw_checks_time, hw_total_time) << " checks + "
                       << to_percent(hw_others_time, hw_total_time) << " others" << std::endl;
+        } else {
+            std::cout << "[HW Vulkan] Unavailable on the selected device" << std::endl;
         }
 
         // Программная (software) растеризация на GPGPU
@@ -237,17 +238,46 @@ void run(int argc, char** argv)
             std::cout << "___________________" << std::endl;
             timer sw_total_t;
             gpu::Context sw_context = activateContext(device, api_for_sw_rasterization);
-            if (sw_context.type() == gpu::Context::TypeOpenCL) {
-                rassert(sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics"),
-                        "The selected OpenCL device must support cl_khr_int64_base_atomics");
+            const bool use_opencl = sw_context.type() == gpu::Context::TypeOpenCL;
+            const bool use_vulkan = sw_context.type() == gpu::Context::TypeVulkan;
+            const bool use_split_depth_test = use_opencl &&
+                !sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics");
+            bool use_tiled_rasterizer = use_opencl;
+
+            const auto &opencl_program = ocl::getSWRasterizeNormals(use_split_depth_test);
+            ocl::KernelSource ocl_sw_rasterize_normals(
+                opencl_program,
+                "sw_rasterize_normals");
+            ocl::KernelSource ocl_rasterize_normal_tiles(
+                opencl_program,
+                "rasterize_normal_tiles");
+            ocl::RasterizationTileLists tile_lists;
+
+            if (use_split_depth_test) {
+                std::cout << "[SW OpenCL] Using two passes with 32-bit atomics" << std::endl;
+            }
+            if (use_opencl) {
+                std::cout << "[SW OpenCL] Tile size: " << RASTER_TILE_SIZE << "x" << RASTER_TILE_SIZE << std::endl;
+            }
+            if (use_vulkan) {
+                const auto features = sw_context.vk()->getPhysicalDevice()
+                    .getFeatures2<vk::PhysicalDeviceFeatures2, vk::PhysicalDeviceShaderAtomicInt64Features>();
+
+                const bool supports_packed_depth_test = features.get<vk::PhysicalDeviceFeatures2>().features.shaderInt64 &&
+                    features.get<vk::PhysicalDeviceShaderAtomicInt64Features>().shaderBufferInt64Atomics;
+
+                rassert(supports_packed_depth_test, "The Vulkan compute rasterizer requires 64-bit integer atomics");
             }
 
-            // Аллоцируем буферы в VRAM. Каждый пиксель хранит глубину и RGB в одном 64-битном слове.
+            // Аллоцируем буферы в VRAM.
             static_assert(sizeof(point3f) == 3 * sizeof(float));
             const uint64_t no_fragment = ~uint64_t{0};
+            const unsigned int empty_word = ~0u;
             gpu::gpu_mem_32f vertices_gpu(3 * size_t(nvertices));
             gpu::gpu_mem_32u faces_gpu(3 * size_t(nfaces));
-            gpu::gpu_mem_64u framebuffer_normals_gpu(npixels);
+            gpu::gpu_mem_64u framebuffer_normals_gpu(use_split_depth_test ? 0 : npixels);
+            gpu::gpu_mem_32u framebuffer_depth_gpu(use_split_depth_test ? npixels : 0);
+            gpu::gpu_mem_32u framebuffer_color_gpu(use_split_depth_test ? npixels : 0);
 
             // Прогружаем входные данные по PCI-E шине: CPU RAM -> GPU VRAM
             timer pcie_writing_t;
@@ -256,6 +286,7 @@ void run(int argc, char** argv)
             const double pcie_writing_time = pcie_writing_t.elapsed();
 
             const gpu::WorkSize work_size(GROUP_SIZE, nfaces);
+            const gpu::WorkSize tile_work_size(RASTER_TILE_SIZE, RASTER_TILE_SIZE, width, height);
             struct PushConstants {
                 ProjectionGPU projection;
                 unsigned int nfaces;
@@ -267,15 +298,74 @@ void run(int argc, char** argv)
             std::vector<double> render_times;
             for (int iter = 0; iter < niters; ++iter) {
                 timer cleaning_framebuffers_t;
-                framebuffer_normals_gpu.fill(no_fragment);
+                if (use_split_depth_test) {
+                    framebuffer_depth_gpu.fill(empty_word);
+                    framebuffer_color_gpu.fill(empty_word);
+                } else {
+                    framebuffer_normals_gpu.fill(no_fragment);
+                }
                 cleaning_framebuffers_time += cleaning_framebuffers_t.elapsed();
 
-                if (sw_context.type() == gpu::Context::TypeOpenCL) {
+                if (use_opencl) {
                     timer t;
-                    ocl_sw_rasterize_normals.exec(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(),
-                                                  projection, nfaces, params.width, params.height);
+                    if (use_tiled_rasterizer) {
+                        use_tiled_rasterizer = tile_lists.build(
+                            vertices_gpu, faces_gpu, projection, nfaces, params.width, params.height);
+                        if (!use_tiled_rasterizer) {
+                            std::cout << "[SW OpenCL] Tile lists unavailable, using the baseline" << std::endl;
+                        }
+                    }
+
+                    const unsigned int skip_tiled_triangles = use_tiled_rasterizer;
+                    if (use_split_depth_test) {
+                        for (const unsigned int write_depth : {1u, 0u}) {
+                            ocl_sw_rasterize_normals.exec(
+                                work_size,
+                                vertices_gpu,
+                                faces_gpu,
+                                framebuffer_depth_gpu,
+                                framebuffer_color_gpu,
+                                write_depth,
+                                skip_tiled_triangles,
+                                projection,
+                                nfaces,
+                                params.width,
+                                params.height);
+                        }
+                    } else {
+                        ocl_sw_rasterize_normals.exec(
+                            work_size,
+                            vertices_gpu,
+                            faces_gpu,
+                            framebuffer_normals_gpu.clmem(),
+                            skip_tiled_triangles,
+                            projection,
+                            nfaces,
+                            params.width,
+                            params.height);
+                    }
+                    if (use_tiled_rasterizer) {
+                        const cl_mem tile_framebuffer = use_split_depth_test
+                            ? framebuffer_depth_gpu.clmem()
+                            : framebuffer_normals_gpu.clmem();
+                        const cl_mem tile_color_buffer = use_split_depth_test ? framebuffer_color_gpu.clmem() : nullptr;
+                        const auto tile_colors = use_split_depth_test
+                            ? ocl::KernelSource::Arg(tile_color_buffer)
+                            : ocl::KernelSource::Arg();
+                        ocl_rasterize_normal_tiles.exec(
+                            tile_work_size,
+                            vertices_gpu,
+                            faces_gpu,
+                            projection,
+                            params.width,
+                            params.height,
+                            tile_lists.tileOffsets(),
+                            tile_lists.triangleIds(),
+                            tile_framebuffer,
+                            tile_colors);
+                    }
                     render_times.push_back(1000.0 * t.elapsed());
-                } else if (sw_context.type() == gpu::Context::TypeVulkan) {
+                } else if (use_vulkan) {
                     auto &vk = *sw_context.vk();
                     // Запись геометрии и очистка фреймбуфера должны быть видны вычислительному шейдеру.
                     {
@@ -317,15 +407,19 @@ void run(int argc, char** argv)
 
             // Считываем результат по PCI-E шине: GPU VRAM -> CPU RAM
             timer pcie_reading_t;
-            const auto packed = framebuffer_normals_gpu.readVector();
+            const auto packed = use_split_depth_test ? std::vector<uint64_t>{} : framebuffer_normals_gpu.readVector();
+            const auto colors = use_split_depth_test ? framebuffer_color_gpu.readVector() : std::vector<unsigned int>{};
             const double pcie_reading_time = pcie_reading_t.elapsed();
 
             image8u gpu_framebuffer_normals(width, height, 3);
             for (size_t y = 0; y < height; ++y) {
                 auto *row = gpu_framebuffer_normals.ptr(y);
                 for (size_t x = 0; x < width; ++x) {
-                    const auto fragment = packed[y * width + x];
-                    const uint32_t color = fragment == no_fragment ? 0u : static_cast<uint32_t>(fragment);
+                    const size_t pixel_index = y * width + x;
+                    const uint32_t packed_color = use_split_depth_test
+                        ? colors[pixel_index]
+                        : static_cast<uint32_t>(packed[pixel_index]);
+                    const uint32_t color = packed_color == empty_word ? 0u : packed_color;
                     row[3 * x + 0] = color & 255u;
                     row[3 * x + 1] = (color >> 8) & 255u;
                     row[3 * x + 2] = (color >> 16) & 255u;
@@ -359,11 +453,15 @@ void run(int argc, char** argv)
     std::cout << "____________________________________________________________________________________________" << std::endl;
     std::cout << "Total [CPU]       rasterization avg time: " << stats::avg(cpu_rasterization_times_ms)
               << " ms (all " << stats::vectorToString(cpu_rasterization_times_ms) << ")" << std::endl;
-    std::cout << "Total [HW Vulkan] rasterization avg time: " << stats::avg(hw_vulkan_rasterization_times_ms)
-              << " ms (all " << stats::vectorToString(hw_vulkan_rasterization_times_ms) << ")" << std::endl;
+    if (!hw_vulkan_rasterization_times_ms.empty()) {
+        std::cout << "Total [HW Vulkan] rasterization avg time: " << stats::avg(hw_vulkan_rasterization_times_ms)
+                  << " ms (all " << stats::vectorToString(hw_vulkan_rasterization_times_ms) << ")" << std::endl;
+    }
     std::cout << "Total [SW GPGPU]  rasterization avg time: " << stats::avg(sw_gpu_rasterization_times_ms)
               << " ms (all " << stats::vectorToString(sw_gpu_rasterization_times_ms) << ")" << std::endl;
-    std::cout << "HW->SW slowdown: x" << stats::avg(sw_gpu_rasterization_times_ms) / stats::avg(hw_vulkan_rasterization_times_ms) << std::endl;
+    if (!hw_vulkan_rasterization_times_ms.empty()) {
+        std::cout << "HW->SW slowdown: x" << stats::avg(sw_gpu_rasterization_times_ms) / stats::avg(hw_vulkan_rasterization_times_ms) << std::endl;
+    }
 }
 
 int main(int argc, char** argv)
