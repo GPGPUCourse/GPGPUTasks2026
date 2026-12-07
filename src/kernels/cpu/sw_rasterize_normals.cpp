@@ -247,7 +247,7 @@ image8u sw_rasterize_normals(const SceneGeometry &scene, const ProjectionGPU &pr
 #if CPU_RASTERIZATION_MULTITHREADED
         #pragma omp for schedule(guided)
 #endif
-        for (size_t i = 0; i < scene.faces.size(); ++i) {
+        for (ptrdiff_t i = 0; i < ptrdiff_t(scene.faces.size()); ++i) {
             const point3u &face = scene.faces[i];
             const point3f &v0 = scene.vertices[face.x];
             const point3f &v1 = scene.vertices[face.y];
