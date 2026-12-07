@@ -115,13 +115,13 @@ void run(int argc, char** argv)
         // MeshLab задаёт near/far с учётом масштаба trackball; переводим их в единицы сцены.
         rassert(camera.view.track_scale > 0 && camera.view.near_plane > 0 &&
                 camera.view.far_plane > camera.view.near_plane, 83021401);
-        const float near = camera.view.near_plane / camera.view.track_scale;
-        const float far = camera.view.far_plane / camera.view.track_scale;
+        const float near_plane = camera.view.near_plane / camera.view.track_scale;
+        const float far_plane = camera.view.far_plane / camera.view.track_scale;
         const float sx = 2.0f * camera.K.fx / width;
         const float sy = -2.0f * camera.K.fy / height;
         const float ox = 2.0f * camera.K.cx / width - 1.0f;
         const float oy = 2.0f * camera.K.cy / height - 1.0f;
-        const float z_scale = far / (far - near);
+        const float z_scale = far_plane / (far_plane - near_plane);
         // X_cam = R * X_world + t, как в camera_reader.cpp. Камера смотрит вдоль -Z.
         const float *R = camera.E.R, *t = camera.E.t;
         const point4f x_cam(R[0], R[1], R[2], t[0]);
@@ -131,7 +131,7 @@ void run(int argc, char** argv)
         // u = fx * X_cam / w + cx, v = cy - fy * Y_cam / w; записываем в clip space.
         const point4f x_clip = x_cam * sx + w * ox;
         const point4f y_clip = y_cam * sy + w * oy;
-        const point4f z_clip = (w - point4f(0, 0, 0, near)) * z_scale;
+        const point4f z_clip = (w - point4f(0, 0, 0, near_plane)) * z_scale;
         const ProjectionGPU projection{{
             {x_clip.x, x_clip.y, x_clip.z, x_clip.w},
             {y_clip.x, y_clip.y, y_clip.z, y_clip.w},
