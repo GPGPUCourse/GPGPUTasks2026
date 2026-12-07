@@ -257,7 +257,7 @@ void run(int argc, char** argv)
                 std::cout << "[SW OpenCL] Using two passes with 32-bit atomics" << std::endl;
             }
             if (use_opencl) {
-                std::cout << "[SW OpenCL] Using tiled rasterization" << std::endl;
+                std::cout << "[SW OpenCL] Tile size: " << RASTER_TILE_SIZE << "x" << RASTER_TILE_SIZE << std::endl;
             }
             if (use_vulkan) {
                 const auto features = sw_context.vk()->getPhysicalDevice()
