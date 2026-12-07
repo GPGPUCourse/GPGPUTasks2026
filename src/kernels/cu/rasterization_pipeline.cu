@@ -90,6 +90,7 @@ void sw_rasterize_normals(const gpu::WorkSize& work_size, const gpu::gpu_mem_32f
         tile_offsets.cuptr(),
         tile_triangle_ids.cuptr(),
         framebuffer.cuptr(),
+        total_triangles,
         width,
         height,
         stream);

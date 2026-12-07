@@ -54,6 +54,7 @@ void launch_rasterize_tiles(
     const unsigned int* const __restrict__ tile_offsets,
     const unsigned int* const __restrict__ tile_triangle_ids,
     uint64_t* const __restrict__ framebuffer,
+    const unsigned int total_triangles,
     const int width,
     const int height,
     const cudaStream_t stream);

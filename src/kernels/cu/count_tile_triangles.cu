@@ -8,9 +8,12 @@
 namespace {
 
 using cuda::rasterization::insideEdge;
+using cuda::rasterization::MIN_WARP_MASK_REFERENCES;
 using cuda::rasterization::ScreenTriangle;
 using cuda::rasterization::ScreenVertex;
 using cuda::rasterization::SUBPIXEL;
+using cuda::rasterization::TRIANGLE_ID_BITS;
+using cuda::rasterization::TRIANGLE_ID_LIMIT;
 
 struct TileBounds {
     int min_x;
@@ -32,6 +35,30 @@ __device__ TileBounds getTileBounds(
         min(triangle.max_x / tile_span, tiles_x - 1),
         min(triangle.max_y / tile_span, tiles_y - 1)
     };
+}
+
+__device__ unsigned int getWarpMask(
+    const ScreenTriangle& triangle, const int tile_x, const int tile_y)
+{
+    const int tile_left = tile_x * TILE_SIZE * SUBPIXEL + SUBPIXEL / 2;
+    const int tile_top = tile_y * TILE_SIZE * SUBPIXEL + SUBPIXEL / 2;
+
+    unsigned int mask = 0u;
+
+    for (unsigned int warp = 0; warp < 8; ++warp) {
+        const int left = tile_left + int(warp % 2) * 8 * SUBPIXEL;
+        const int top = tile_top + int(warp / 2) * 4 * SUBPIXEL;
+        const int right = left + 7 * SUBPIXEL;
+        const int bottom = top + 3 * SUBPIXEL;
+
+        const bool overlaps_x = triangle.min_x <= right && triangle.max_x >= left;
+        const bool overlaps_y = triangle.min_y <= bottom && triangle.max_y >= top;
+
+        if (overlaps_x && overlaps_y)
+            mask |= 1u << warp;
+    }
+
+    return mask;
 }
 
 __device__ bool tileMayPassEdge(const ScreenVertex& a, const ScreenVertex& b,
@@ -84,7 +111,12 @@ __global__ void count_tile_triangles(
             if constexpr (WRITE) {
                 const unsigned int position = tile_offsets[tile_id] + local_index;
 
-                tile_triangle_ids[position] = triangle_id;
+                const unsigned int list_size = tile_offsets[tile_id + 1] - tile_offsets[tile_id];
+                const bool use_warp_mask = list_size >= MIN_WARP_MASK_REFERENCES
+                    && total_triangles <= TRIANGLE_ID_LIMIT;
+
+                const unsigned int mask = use_warp_mask ? getWarpMask(triangle, tile_x, tile_y) : 0u;
+                tile_triangle_ids[position] = triangle_id | (mask << TRIANGLE_ID_BITS);
             }
         }
     }

@@ -4,7 +4,11 @@
 
 namespace cuda::rasterization {
 
-constexpr int SUBPIXEL = 256;
+constexpr unsigned int SUBPIXEL = 256;
+constexpr unsigned int TRIANGLE_ID_BITS = 24;
+constexpr unsigned int TRIANGLE_ID_LIMIT = 1u << TRIANGLE_ID_BITS;
+constexpr unsigned int TRIANGLE_ID_MASK = TRIANGLE_ID_LIMIT - 1u;
+constexpr unsigned int MIN_WARP_MASK_REFERENCES = 512;
 
 struct ScreenVertex {
     int x, y; // fixed-point screen coordinates, Y points down
