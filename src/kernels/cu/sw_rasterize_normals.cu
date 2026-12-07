@@ -58,6 +58,12 @@ __device__ int firstRow(int y)
     return (y - HALF_PIXEL + SUBPIXEL - 1) / SUBPIXEL;
 }
 
+__device__ bool insideEdge(ScreenVertex a, ScreenVertex b, int x, int y)
+{
+    const int64_t edge = int64_t(b.x - a.x) * (y - a.y) - int64_t(b.y - a.y) * (x - a.x);
+    return edge > 0 || (edge == 0 && (b.y < a.y || (b.y == a.y && b.x > a.x)));
+}
+
 // Bresenham: moving down one scanline adds dx/dy using an integer step and an error carry.
 struct EdgeWalker {
     int first, end;
@@ -104,6 +110,28 @@ __device__ void rasterizeScreenTriangle(ScreenVertex a, ScreenVertex b, ScreenVe
     if (area < 0) { const auto tmp = b; b = c; c = tmp; area = -area; }
     const float dzdx = ((b.z - a.z) * (c.y - a.y) - (c.z - a.z) * (b.y - a.y)) / float(area);
     const float dzdy = ((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) / float(area);
+
+    const int x0 = max(0, firstRow(min(a.x, min(b.x, c.x))));
+    const int x1 = min(width, firstRow(max(a.x, max(b.x, c.x))));
+    const int y0 = firstRow(min(a.y, min(b.y, c.y)));
+    const int y1 = min(height, firstRow(max(a.y, max(b.y, c.y))));
+
+    if (x1 - x0 <= 4 && y1 - y0 <= 4) {
+        for (int y = y0; y < y1; ++y) {
+            const int py = y * SUBPIXEL + HALF_PIXEL;
+            const float row_depth = fmaf(dzdy, float(py - a.y), a.z);
+
+            for (int x = x0; x < x1; ++x) {
+                const int px = x * SUBPIXEL + HALF_PIXEL;
+                if (!insideEdge(a, b, px, py) || !insideEdge(b, c, px, py) || !insideEdge(c, a, px, py)) continue;
+                const float depth = clamp01(fmaf(dzdx, float(px - a.x), row_depth));
+                const auto fragment = (static_cast<unsigned long long>(__float_as_uint(depth)) << 32) | color;
+                atomicMin((unsigned long long*) &framebuffer[size_t(y) * width + x], fragment);
+            }
+        }
+        return;
+    }
+
     EdgeWalker edges[] = {{a, b}, {b, c}, {c, a}};
     const int first = firstRow(min(a.y, min(b.y, c.y)));
     const int end = min(height, firstRow(max(a.y, max(b.y, c.y))));
