@@ -20,22 +20,34 @@ __global__ void rasterize_tiles(
     const int width,
     const int height)
 {
-    const int x = blockIdx.x * TILE_SIZE + threadIdx.x;
-    const int y = blockIdx.y * TILE_SIZE + threadIdx.y;
-
-    if (x >= width || y >= height)
-        return;
-
     const unsigned int tile_id = blockIdx.y * gridDim.x + blockIdx.x;
-
-    const int px = x * SUBPIXEL + SUBPIXEL / 2;
-    const int py = y * SUBPIXEL + SUBPIXEL / 2;
-
     const unsigned int begin = tile_offsets[tile_id];
     const unsigned int end = tile_offsets[tile_id + 1];
 
     if (begin == end)
         return;
+
+    const bool use_warp_tiles = end - begin >= 512;
+    const unsigned int tid = threadIdx.y * TILE_SIZE + threadIdx.x;
+    const unsigned int warp = tid / 32;
+    const unsigned int lane = tid % 32;
+
+    const int local_x = use_warp_tiles
+        ? int((warp % 2) * 8 + lane % 8)
+        : int(threadIdx.x);
+
+    const int local_y = use_warp_tiles
+        ? int((warp / 2) * 4 + lane / 8)
+        : int(threadIdx.y);
+
+    const int x = blockIdx.x * TILE_SIZE + local_x;
+    const int y = blockIdx.y * TILE_SIZE + local_y;
+
+    if (x >= width || y >= height)
+        return;
+
+    const int px = x * SUBPIXEL + SUBPIXEL / 2;
+    const int py = y * SUBPIXEL + SUBPIXEL / 2;
 
     const size_t pixel = size_t(y) * width + x;
     uint64_t best = framebuffer[pixel];
