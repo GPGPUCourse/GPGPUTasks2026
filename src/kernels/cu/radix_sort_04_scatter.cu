@@ -8,15 +8,53 @@
 #include "../defines.h"
 
 __global__ void radix_sort_04_scatter(
-    // это лишь шаблон! смело меняйте аргументы и используемые буфера! можете сделать даже больше кернелов, если это вызовет затруднения - смело спрашивайте в чате
-    // НЕ ПОДСТРАИВАЙТЕСЬ ПОД СИСТЕМУ! СВЕРНИТЕ С РЕЛЬС!! БУНТ!!! АНТИХАЙП!11!!1
-    const unsigned int* buffer1,
-    const unsigned int* buffer2,
-          unsigned int* buffer3,
-    unsigned int a1,
-    unsigned int a2)
+    const unsigned int* input,
+    const unsigned int* blocks,
+          unsigned int* target,
+    unsigned int bit,
+    unsigned int n)
 {
-    // TODO
+    unsigned int index = blockIdx.x * blockDim.x + threadIdx.x;
+
+    unsigned int blocks_amount = (n + GROUP_SIZE - 1) / GROUP_SIZE;
+    unsigned int total_zeros = blocks[blocks_amount - 1];
+
+    unsigned int block_index = index / GROUP_SIZE;
+    unsigned int zeros_before_block = block_index > 0 ? blocks[block_index - 1] : 0u;
+    unsigned int ones_before_block = block_index * GROUP_SIZE - zeros_before_block;
+
+    __shared__ unsigned int prefix[GROUP_SIZE];
+
+    unsigned int is_zero = index < n ? 1u - ((input[index] >> bit) & 1u) : 0u;
+    unsigned int tid = threadIdx.x;
+    prefix[tid] = is_zero;
+
+    __syncthreads();
+
+    for (unsigned int distance = 1; distance < blockDim.x; distance *= 2) {
+        unsigned int add = tid >= distance ? prefix[tid - distance] : 0u;
+
+        __syncthreads();
+
+        prefix[tid] += add;
+
+        __syncthreads();
+    }
+
+    unsigned int local_zeros_before = prefix[tid] - is_zero;
+
+    if (index >= n) {
+        return;
+    }
+
+    unsigned int target_index;
+    if (is_zero) {
+        target_index = zeros_before_block + local_zeros_before;
+    } else {
+        target_index = total_zeros + ones_before_block + (tid - local_zeros_before);
+    }
+
+    target[target_index] = input[index];
 }
 
 namespace cuda {
