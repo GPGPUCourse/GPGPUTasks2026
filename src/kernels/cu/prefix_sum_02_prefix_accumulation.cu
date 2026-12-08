@@ -19,24 +19,16 @@ __global__ void prefix_sum_02_prefix_accumulation(
     }
 
     unsigned int amount = index + 1;
-    unsigned int left = amount;
 
     unsigned int acc = 0;
     unsigned int offset = 0;
-    unsigned int pow = 0;
-    while (left >= (1 << (pow + 1))) {
-        offset += n >> pow;
-        pow += 1;
-    }
 
-    while (left > 0) {
-        acc += reduced[offset + ((amount - left) >> pow)];
-        left -= 1 << pow;
-
-        while (left > 0 && left < (1 << pow)) {
-            pow -= 1;
-            offset -= n >> pow;
+    for (unsigned int shift = amount, size = n; shift != 0; shift >>= 1, size >>= 1) {
+        if (shift & 1u) {
+            acc += reduced[offset + shift - 1];
         }
+
+        offset += size;
     }
     prefix_sum_accum[index] = acc;
 }
