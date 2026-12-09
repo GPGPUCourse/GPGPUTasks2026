@@ -6,6 +6,15 @@
 #include "shared_structs/bvh_node_gpu_shared.h"
 
 namespace cuda {
+
+void build_lbvh(
+    const gpu::gpu_mem_32f& vertices,
+    const gpu::gpu_mem_32u& faces,
+    gpu::shared_device_buffer_typed<BVHNodeGPU>& bvhNodes,
+    gpu::gpu_mem_32u& leafTriIndices,
+    unsigned int nfaces
+);
+
 void aplusb(const gpu::WorkSize& workSize, const gpu::gpu_mem_32u& a, const gpu::gpu_mem_32u& b, gpu::gpu_mem_32u& c, unsigned int n);
 
 void ray_tracing_render_brute_force(const gpu::WorkSize &workSize,

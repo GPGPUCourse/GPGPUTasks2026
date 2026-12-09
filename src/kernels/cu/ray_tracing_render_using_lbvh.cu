@@ -13,6 +13,9 @@
 #include "geometry_helpers.cu"
 #include "random_helpers.cu"
 
+
+
+constexpr int STACK_HEIGHT = 67;
 // BVH traversal: closest hit along ray
 __device__ bool bvh_closest_hit(
     const float3& orig,
@@ -30,10 +33,49 @@ __device__ bool bvh_closest_hit(
 {
     const int rootIndex = 0;
     const int leafStart = (int)nfaces - 1;
+     unsigned int stack[STACK_HEIGHT];
+    int i = 0;
+    stack[i++] = rootIndex;
 
-    // TODO implement BVH travering (with stack, don't use recursion)
+    float dmp1, dmp2;
+    float ct;
+    float cu;
+    float cv;
+    outT = FLT_MAX;
 
-    return false; // no intersections found
+    while (i > 0) {
+         unsigned int index = stack[--i];
+
+        const BVHNodeGPU& node = nodes[index];
+
+        if (!intersect_ray_aabb(orig, dir, node.aabb, tMin, outT, dmp1, dmp2)) {
+            continue;
+        }
+        if (index >= leafStart) {
+            unsigned int faceId = leafTriIndices[index - leafStart];
+
+            uint3 f = loadFace(faces, faceId);
+
+            float3 a = loadVertex(vertices, f.x);
+            float3 b = loadVertex(vertices, f.y);
+            float3 c = loadVertex(vertices, f.z);
+
+            if (intersect_ray_triangle(orig, dir, a, b, c, tMin, outT, false, ct, cu, cv)) {
+                if (outT > ct) {
+                    outT = ct;
+                    outU = cu;
+                    outV = cv;
+                    outFaceId = faceId;
+                }
+            }
+
+        } else {
+            stack[i++] = node.leftChildIndex;
+            stack[i++] = node.rightChildIndex;
+        }
+    }
+
+    return outT < FLT_MAX;
 }
 
 // BVH traversal: any hit (for AO rays)
@@ -50,10 +92,45 @@ __device__ bool any_hit_from(
 {
     const int rootIndex = 0;
     const int leafStart = (int)nfaces - 1;
+    unsigned int stack[STACK_HEIGHT];
+    int i = 0;
+    stack[i++] = rootIndex;
 
-    // TODO implement BVH travering (with stack, don't use recursion)
+    float dmp1, dmp2;
+    float ct;
+    float cu;
+    float cv;
 
-    return false; // no intersections found
+    while (i > 0) {
+         unsigned int index = stack[--i];
+
+        const BVHNodeGPU& node = nodes[index];
+
+        if (!intersect_ray_aabb(orig, dir, node.aabb, 0, FLT_MAX, dmp1, dmp2)) {
+            continue;
+        }
+        if (index >= leafStart) {
+            unsigned int faceId = leafTriIndices[index - leafStart];
+            if (faceId == ignore_face) {
+                continue;
+            }
+            uint3 f = loadFace(faces, faceId);
+
+            float3 a = loadVertex(vertices, f.x);
+            float3 b = loadVertex(vertices, f.y);
+            float3 c = loadVertex(vertices, f.z);
+
+            if (intersect_ray_triangle_any(orig, dir, a, b, c,false, ct, cu, cv)) {
+                return true;
+        }
+
+        } else {
+            stack[i++] = node.leftChildIndex;
+            stack[i++] = node.rightChildIndex;
+        }
+    }
+
+    return false;
 }
 
 // + helper: build tangent basis for a given normal
@@ -195,3 +272,5 @@ void ray_tracing_render_using_lbvh(const gpu::WorkSize &workSize,
     CUDA_CHECK_KERNEL(stream);
 }
 } // namespace cuda
+
+#include "build_lbvh.cu"
