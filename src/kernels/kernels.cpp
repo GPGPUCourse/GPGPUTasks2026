@@ -14,7 +14,10 @@ void aplusb(const gpu::WorkSize& workSize,
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
 }
-void sparse_csr_matrix_vector_multiplication(const gpu::WorkSize &workSize)
+void sparse_csr_matrix_vector_multiplication(
+    const gpu::WorkSize &, unsigned int,
+    const gpu::gpu_mem_32u &, const gpu::gpu_mem_32u &, const gpu::gpu_mem_32u &,
+    const gpu::gpu_mem_32u &, gpu::gpu_mem_32u &)
 {
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
