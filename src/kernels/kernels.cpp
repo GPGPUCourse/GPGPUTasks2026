@@ -3,6 +3,12 @@
 #include "cl/generated_kernels/aplusb.h"
 #include "cl/generated_kernels/ray_tracing_render_brute_force.h"
 #include "cl/generated_kernels/ray_tracing_render_using_lbvh.h"
+#include "cl/generated_kernels/fill_zero.h"
+#include "cl/generated_kernels/local_counting.h"
+#include "cl/generated_kernels/global_prefixes_scan_sum_reduction.h"
+#include "cl/generated_kernels/global_prefixes_scan_accumulation.h"
+#include "cl/generated_kernels/scatter.h"
+#include "cl/generated_kernels/lbvh_build.h"
 
 #include "vk/generated_kernels/aplusb_comp.h"
 #include "vk/generated_kernels/ray_tracing_render_brute_force_comp.h"
@@ -55,6 +61,36 @@ const ProgramBinaries& getRTWithLBVH()
 {
     return opencl_binaries_ray_tracing_render_using_lbvh;
 }
+const ProgramBinaries& getFillBufferWithZeros()
+{
+    return opencl_binaries_fill_zero;
+}
+
+const ProgramBinaries& getLocalCounting()
+{
+    return opencl_binaries_local_counting;
+}
+
+const ProgramBinaries& getGlobalPrefixesScanSumReduction()
+{
+    return opencl_binaries_global_prefixes_scan_sum_reduction;
+}
+
+const ProgramBinaries& getGlobalPrefixesScanAccumulation()
+{
+    return opencl_binaries_global_prefixes_scan_accumulation;
+}
+
+const ProgramBinaries& getScatter()
+{
+    return opencl_binaries_scatter;
+}
+
+const ProgramBinaries& getLBHVBuild()
+{
+    return opencl_binaries_lbvh_build;
+}
+
 } // namespace ocl
 
 namespace avk2 {
