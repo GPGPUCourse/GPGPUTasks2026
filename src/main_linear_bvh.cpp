@@ -77,6 +77,15 @@ void run(int argc, char** argv)
 
     ocl::KernelSource ocl_rt_brute_force(ocl::getRTBruteForce());
     ocl::KernelSource ocl_rt_with_lbvh(ocl::getRTWithLBVH());
+    ocl::KernelSource ocl_fill_zero(ocl::getFillBufferWithZeros(), "fill_buffer_with_zeros");
+    ocl::KernelSource ocl_local_count(ocl::getLocalCounting());
+    ocl::KernelSource ocl_pref_accum(ocl::getGlobalPrefixesScanAccumulation());
+    ocl::KernelSource ocl_pref_reduction(ocl::getGlobalPrefixesScanSumReduction());
+    ocl::KernelSource ocl_scatter(ocl::getScatter());
+    ocl::KernelSource ocl_get_morton_code(ocl::getLBHVBuild(), "compute_morton_code");
+    ocl::KernelSource ocl_build_node(ocl::getLBHVBuild(), "build_node");
+    ocl::KernelSource ocl_build_aabb(ocl::getLBHVBuild(), "build_aabb");
+
 
     avk2::KernelSource vk_rt_brute_force(avk2::getRTBruteForce());
     avk2::KernelSource vk_rt_with_lbvh(avk2::getRTWithLBVH());
@@ -230,7 +239,6 @@ void run(int argc, char** argv)
                 timer t;
 
                 // TODO оттрасируйте лучи на GPU используя построенный на CPU LBVH
-                throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
 
                 if (context.type() == gpu::Context::TypeOpenCL) {
                     ocl_rt_with_lbvh.exec(
@@ -290,15 +298,62 @@ void run(int argc, char** argv)
 
         // TODO постройте LBVH на GPU
         // TODO оттрасируйте лучи на GPU используя построенный на GPU LBVH
-        bool gpu_lbvg_gpu_rt_done = false;
+        bool gpu_lbvg_gpu_rt_done = true;
 
         if (gpu_lbvg_gpu_rt_done) {
+
+            float sceneBounds[6] = {
+                std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max(),
+                std::numeric_limits<float>::min(), std::numeric_limits<float>::min(), std::numeric_limits<float>::min()
+            };
+
+            const float* vertices = reinterpret_cast<const float*>(scene.vertices.data());
+            for (unsigned int i = 0; i < nvertices; i++) {
+                for (int axis = 0; axis < 3; axis++) {
+                    float v = vertices[3 * i + axis];
+                    sceneBounds[axis] = std::min(sceneBounds[axis], v);
+                    sceneBounds[axis + 3] = std::max(sceneBounds[axis + 3], v);
+                }
+            }
+
+            gpu::gpu_mem_32f scene_bounds_gpu(6);
+            scene_bounds_gpu.writeN(sceneBounds, 6);
+            gpu::gpu_mem_32u morton_gpu(nfaces);
+            gpu::gpu_mem_32u morton_tmp_gpu(nfaces);
+            gpu::gpu_mem_32u leaf_faces_indices_gpu(nfaces);
+            gpu::gpu_mem_32u leaf_faces_indices_tmp_gpu(nfaces);
+            unsigned int pow2 = 1;
+            while (pow2 < nfaces / 256 + 1) pow2 <<= 1;
+            gpu::gpu_mem_32u pref_sum(nfaces);
+            gpu::gpu_mem_32u block(pow2);
+
+            gpu::shared_device_buffer_typed<BVHNodeGPU> lbvh_nodes_gpu(2 * nfaces - 1);
+            gpu::gpu_mem_32i parents_gpu(2 * nfaces - 1);
+            gpu::gpu_mem_32u counters_gpu(nfaces - 1);
             std::vector<double> gpu_lbvh_times;
             for (int iter = 0; iter < niters; ++iter) {
                 timer t;
 
                 // TODO постройте LBVH на GPU
+                ocl_get_morton_code.exec(gpu::WorkSize(GROUP_SIZE, nfaces), vertices_gpu, faces_gpu, morton_gpu, leaf_faces_indices_gpu, scene_bounds_gpu, nfaces);
 
+                for (int bit = 0; bit < 30; bit++) {
+                    ocl_fill_zero.exec(gpu::WorkSize(GROUP_SIZE, pow2), block, pow2);
+                    ocl_local_count.exec(gpu::WorkSize(GROUP_SIZE, nfaces), morton_gpu, pref_sum, block, nfaces, bit);
+                    for (unsigned int step = 2; step <= pow2; step <<= 1) {
+                        ocl_pref_reduction.exec(gpu::WorkSize(GROUP_SIZE, pow2 / step), block, step, pow2);
+                    }
+                    for (unsigned int step = pow2 / 2; step > 1; step >>= 1) {
+                        ocl_pref_accum.exec(gpu::WorkSize(GROUP_SIZE, pow2 / step), block, step, pow2);
+                    }
+                    ocl_scatter.exec(gpu::WorkSize(GROUP_SIZE, nfaces), pref_sum, morton_gpu, leaf_faces_indices_gpu, block, morton_tmp_gpu, leaf_faces_indices_tmp_gpu, nfaces, bit);
+                    std::swap(morton_gpu, morton_tmp_gpu);
+                    std::swap(leaf_faces_indices_gpu, leaf_faces_indices_tmp_gpu);
+                }
+
+                ocl_build_node.exec(gpu::WorkSize(GROUP_SIZE, nfaces - 1), morton_gpu, lbvh_nodes_gpu.clmem(), parents_gpu, nfaces);
+                ocl_fill_zero.exec(gpu::WorkSize(GROUP_SIZE, nfaces - 1), counters_gpu, nfaces - 1);
+                ocl_build_aabb.exec(gpu::WorkSize(GROUP_SIZE, nfaces), vertices_gpu, faces_gpu, leaf_faces_indices_gpu, lbvh_nodes_gpu.clmem(), parents_gpu, counters_gpu, nfaces);
                 gpu_lbvh_times.push_back(t.elapsed());
             }
             gpu_lbvh_time_sum = stats::sum(gpu_lbvh_times);
@@ -317,7 +372,14 @@ void run(int argc, char** argv)
                 timer t;
 
                 // TODO оттрасируйте лучи на GPU используя построенный на GPU LBVH
-
+                ocl_rt_with_lbvh.exec(gpu::WorkSize(16, 16, width, height),
+                    vertices_gpu, faces_gpu,
+                    lbvh_nodes_gpu.clmem(),
+                    leaf_faces_indices_gpu.clmem(),
+                    framebuffer_face_id_gpu,
+                    framebuffer_ambient_occlusion_gpu,
+                    camera_gpu.clmem(),
+                    nfaces);
                 gpu_lbvh_rt_times.push_back(t.elapsed());
             }
             rt_times_with_gpu_lbvh_sum = stats::sum(gpu_lbvh_rt_times);

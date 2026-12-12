@@ -28,6 +28,12 @@ const ProgramBinaries& getAplusB();
 
 const ProgramBinaries& getRTBruteForce();
 const ProgramBinaries& getRTWithLBVH();
+const ProgramBinaries& getFillBufferWithZeros();
+const ProgramBinaries& getLocalCounting();
+const ProgramBinaries& getGlobalPrefixesScanSumReduction();
+const ProgramBinaries& getGlobalPrefixesScanAccumulation();
+const ProgramBinaries& getScatter();
+const ProgramBinaries& getLBHVBuild();
 }
 
 namespace avk2 {
