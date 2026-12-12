@@ -20,7 +20,7 @@ void main()
     const uint x = gl_GlobalInvocationID.x;
     const uint y = gl_GlobalInvocationID.y;
 
-	if (x >= params.height || y >= params.height)
+	if (x >= params.width || y >= params.height)
 		return;
 
     const uint i = y * params.width + x;

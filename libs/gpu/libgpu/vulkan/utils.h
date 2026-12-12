@@ -45,7 +45,7 @@ namespace avk2 {
 	avk2::reportError(res, unique_code, __LINE__, str + ": ");											\
 }
 
-#define VULKAN_TIMEOUT_NANOSECS		(2000000000) // bro
+#define VULKAN_TIMEOUT_NANOSECS		(2147483647) // bro
 //#define VULKAN_NO_TIMEOUT			std::numeric_limits<uint64_t>::max()
 
 #define STAGING_BUFFER_SIZE			(8*1024*1024) // 8 MB

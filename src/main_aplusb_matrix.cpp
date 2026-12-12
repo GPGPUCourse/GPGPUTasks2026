@@ -37,7 +37,14 @@ void run(int argc, char** argv)
     avk2::KernelSource vk_aplusb_matrix_bad(avk2::getAplusBMatrixBad());
     avk2::KernelSource vk_aplusb_matrix_good(avk2::getAplusBMatrixGood());
 
-    unsigned int task_size = 64;
+    /* via ds-v4.1-flash-1017:
+        lavapipe dies once a storage buffer gets into the ~400 MB range. 
+        It advertises maxStorageBufferRange = caps.max_shader_buffer_size (lvp_device.c:999), 
+        and the library binds each SSBO with VK_WHOLE_SIZE without ever consulting that limit — 
+        at 512 MB you're past it and llvmpipe's JIT walks off the descriptor array 
+        (mov 0x28(%rax); sar $2 = reading size/4 from a descriptor one past the end of the mapping).
+    */
+    unsigned int task_size = 32;
     unsigned int width = task_size * 256;
     unsigned int height = task_size * 128;
     std::cout << "matrices size: " << width << "x" << height << " = 3 * " << (sizeof(unsigned int) * width * height / 1024 / 1024) << " MB" << std::endl;
