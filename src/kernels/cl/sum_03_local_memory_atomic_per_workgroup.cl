@@ -16,4 +16,18 @@ __kernel void sum_03_local_memory_atomic_per_workgroup(__global const uint* a,
     // barrier(CLK_LOCAL_MEM_FENCE);
 
     // TODO
+    __local uint local_data[GROUP_SIZE];
+    uint global_x = get_global_id(0);
+    uint local_x = get_local_id(0);
+    local_data[local_x] = a[global_x];
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    uint acc = 0;
+    if (local_x == 0) {
+        for (int i = 0; i < GROUP_SIZE; ++i) {
+            acc += local_data[i];
+        }
+
+        atomic_add(sum, acc);
+    }
 }

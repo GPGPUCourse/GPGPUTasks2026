@@ -18,4 +18,22 @@ __kernel void sum_04_local_reduction(__global const uint* a,
     // barrier(CLK_LOCAL_MEM_FENCE);
 
     // TODO
+    __local uint local_data[GROUP_SIZE];
+    uint global_x = get_global_id(0);
+    uint local_x = get_local_id(0);
+
+    local_data[local_x] = global_x < n ? a[global_x] : 0u;
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+
+    for (uint offset = GROUP_SIZE / 2; offset > 0; offset /= 2) {
+        if (local_x < offset) {
+            local_data[local_x] += local_data[local_x + offset];
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+
+    if (local_x == 0) {
+        b[global_x/GROUP_SIZE] = local_data[0];
+    }
 }
