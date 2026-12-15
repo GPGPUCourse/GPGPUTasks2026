@@ -1,59 +1,137 @@
-#include <libbase/stats.h>
-#include <libutils/misc.h>
-
-#include <libbase/timer.h>
 #include <libbase/fast_random.h>
+#include <libbase/stats.h>
+#include <libbase/timer.h>
 #include <libgpu/vulkan/engine.h>
-#include <libgpu/vulkan/tests/test_utils.h>
+#include <libutils/misc.h>
 
 #include "kernels/defines.h"
 #include "kernels/kernels.h"
 
-#include "debug.h" // TODO очень советую использовать debug::prettyBits(...) для отладки
+#include <algorithm>
+#include <limits>
+#include <vector>
 
-#include <fstream>
+namespace {
+
+class RadixSort {
+public:
+    explicit RadixSort(size_t n)
+        : n_(narrow_cast<unsigned int>(n))
+        , blocks_(div_ceil<size_t>(n, RADIX_BLOCK_SIZE))
+        , scratch_(n)
+    {
+        // Нижний уровень хранит гистограммы, каждый следующий - суммы блоков.
+        size_t size = blocks_ * RADIX_BUCKETS;
+        levels_.emplace_back(size);
+        while (size > 1) {
+            size = div_ceil<size_t>(size, RADIX_SCAN_BLOCK_SIZE);
+            levels_.emplace_back(size);
+        }
+
+        count_.precompile();
+        scan_.precompile();
+        accumulate_.precompile();
+        scatter_.precompile();
+    }
+
+    void sort(const gpu::gpu_mem_32u& input, gpu::gpu_mem_32u& output)
+    {
+        rassert(input.number() == n_ && output.number() == n_, 52683410);
+        if (n_ == 0)
+            return;
+
+        constexpr unsigned int passes = 32 / RADIX_BITS;
+        static_assert(32 % RADIX_BITS == 0 && passes % 2 == 0);
+        const gpu::WorkSize work(RADIX_GROUP_SIZE, blocks_ * RADIX_GROUP_SIZE);
+        const gpu::gpu_mem_32u* src = &input;
+        for (unsigned int pass = 0; pass < passes; ++pass) {
+            const unsigned int shift = pass * RADIX_BITS;
+            // Чередуем два буфера, чтобы сохранить вход для следующего запуска.
+            auto& dst = pass % 2 == 0 ? scratch_ : output;
+            count_.execAsynchronized(work, *src, levels_[0], n_, shift);
+            scanHistogram();
+
+            // Очередь OpenCL выполняет команды по порядку. Ждём только последний проход.
+            if (pass + 1 == passes)
+                scatter_.exec(work, *src, levels_[0], dst, n_, shift);
+            else
+                scatter_.execAsynchronized(work, *src, levels_[0], dst, n_, shift);
+            src = &dst;
+        }
+    }
+
+private:
+    void scanHistogram()
+    {
+        for (size_t i = 0; i + 1 < levels_.size(); ++i) {
+            const unsigned int size = levels_[i].number();
+            const gpu::WorkSize work(GROUP_SIZE, levels_[i + 1].number() * GROUP_SIZE);
+            scan_.execAsynchronized(work, levels_[i], levels_[i + 1], size);
+        }
+
+        // Верхний scan уже охватывает весь свой уровень одной рабочей группой.
+        for (size_t i = levels_.size() - 2; i > 0; --i) {
+            const unsigned int size = levels_[i - 1].number();
+            accumulate_.execAsynchronized(gpu::WorkSize(GROUP_SIZE, size), levels_[i - 1], levels_[i], size);
+        }
+    }
+
+    const unsigned int n_;
+    const size_t blocks_;
+    gpu::gpu_mem_32u scratch_;
+    std::vector<gpu::gpu_mem_32u> levels_;
+    ocl::KernelSource count_ { ocl::getRadixSort01LocalCounting() };
+    ocl::KernelSource scan_ { ocl::getRadixSort02GlobalPrefixesScanSumReduction() };
+    ocl::KernelSource accumulate_ { ocl::getRadixSort03GlobalPrefixesScanAccumulation() };
+    ocl::KernelSource scatter_ { ocl::getRadixSort04Scatter() };
+};
+
+void checkResult(const gpu::gpu_mem_32u& buffer, const std::vector<unsigned int>& expected)
+{
+    // Проверяем по частям, чтобы не хранить ещё одну полную копию на CPU.
+    std::vector<unsigned int> chunk(std::min<size_t>(expected.size(), 1024 * 1024));
+    for (size_t start = 0; start < expected.size(); start += chunk.size()) {
+        const size_t count = std::min(chunk.size(), expected.size() - start);
+        buffer.readN(chunk.data(), count, start);
+        for (size_t i = 0; i < count; ++i)
+            rassert(chunk[i] == expected[start + i], 566324523452323, start + i, expected[start + i], chunk[i]);
+    }
+}
+
+void checkSmallCases()
+{
+    auto check = [](const std::vector<unsigned int>& keys) {
+        gpu::gpu_mem_32u input(keys.size()), output(keys.size());
+        input.writeN(keys.data(), keys.size());
+        RadixSort sorter(keys.size());
+        sorter.sort(input, output);
+        auto expected = keys;
+        std::sort(expected.begin(), expected.end());
+        checkResult(output, expected);
+        checkResult(input, keys);
+    };
+
+    check({});
+    check({ 42 });
+    check({ 0xffffffffu, 0, 0x80000000u, 7, 0x7fffffffu, 7, 0xffffffffu });
+    check(std::vector<unsigned int>(RADIX_BLOCK_SIZE + 1, 0xffffffffu));
+    // Ещё один ключ за границей, где гистограмма помещается в одну группу scan.
+    std::vector<unsigned int> descending(RADIX_BLOCK_SIZE * RADIX_SCAN_BLOCK_SIZE / RADIX_BUCKETS + 1);
+    for (size_t i = 0; i < descending.size(); ++i)
+        descending[i] = descending.size() - i;
+    check(descending);
+}
 
 void run(int argc, char** argv)
 {
-    // chooseGPUVkDevices:
-    // - Если не доступо ни одного устройства - кинет ошибку
-    // - Если доступно ровно одно устройство - вернет это устройство
-    // - Если доступно N>1 устройства:
-    //   - Если аргументов запуска нет или переданное число не находится в диапазоне от 0 до N-1 - кинет ошибку
-    //   - Если аргумент запуска есть и он от 0 до N-1 - вернет устройство под указанным номером
     gpu::Device device = gpu::chooseGPUDevice(gpu::selectAllDevices(ALL_GPUS, true), argc, argv);
-
-    // TODO 000 сделайте здесь свой выбор API - если он отличается от OpenCL то в этой строке нужно заменить TypeOpenCL на TypeCUDA или TypeVulkan
-    // TODO 000 после этого изучите этот код, запустите его, изучите соответсвующий вашему выбору кернел - src/kernels/<ваш выбор>/aplusb.<ваш выбор>
-    // TODO 000 P.S. если вы выбрали CUDA - не забудьте установить CUDA SDK и добавить -DGPU_CUDA_SUPPORT=ON в CMake options
-    // TODO 010 P.S. так же в случае CUDA - добавьте в CMake options (НЕ меняйте сами CMakeLists.txt чтобы не менять окружение тестирования):
-    // TODO 010 "-DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_FLAGS=-lineinfo" (первое - чтобы включить поддержку WMMA, второе - чтобы compute-sanitizer и профилировщик знали номера строк кернела)
     gpu::Context context = activateContext(device, gpu::Context::TypeOpenCL);
-    // OpenCL - рекомендуется как вариант по умолчанию, можно выполнять на CPU, есть printf, есть аналог valgrind/cuda-memcheck - https://github.com/jrprice/Oclgrind
-    // CUDA   - рекомендуется если у вас NVIDIA видеокарта, есть printf, т.к. в таком случае вы сможете пользоваться профилировщиком (nsight-compute) и санитайзером (compute-sanitizer, это бывший cuda-memcheck)
-    // Vulkan - не рекомендуется, т.к. писать код (compute shaders) на шейдерном языке GLSL на мой взгляд менее приятно чем в случае OpenCL/CUDA
-    //          если же вас это не останавливает - профилировщик (nsight-systems) при запуске на NVIDIA тоже работает (хоть и менее мощный чем nsight-compute)
-    //          кроме того есть debugPrintfEXT(...) для вывода в консоль с видеокарты
-    //          кроме того используемая библиотека поддерживает rassert-проверки (своеобразные инварианты с уникальным числом) на видеокарте для Vulkan
-
-    ocl::KernelSource ocl_fillBufferWithZeros(ocl::getFillBufferWithZeros());
-    ocl::KernelSource ocl_radixSort01LocalCounting(ocl::getRadixSort01LocalCounting());
-    ocl::KernelSource ocl_radixSort02GlobalPrefixesScanSumReduction(ocl::getRadixSort02GlobalPrefixesScanSumReduction());
-    ocl::KernelSource ocl_radixSort03GlobalPrefixesScanAccumulation(ocl::getRadixSort03GlobalPrefixesScanAccumulation());
-    ocl::KernelSource ocl_radixSort04Scatter(ocl::getRadixSort04Scatter());
-
-    avk2::KernelSource vk_fillBufferWithZeros(avk2::getFillBufferWithZeros());
-    avk2::KernelSource vk_radixSort01LocalCounting(avk2::getRadixSort01LocalCounting());
-    avk2::KernelSource vk_radixSort02GlobalPrefixesScanSumReduction(avk2::getRadixSort02GlobalPrefixesScanSumReduction());
-    avk2::KernelSource vk_radixSort03GlobalPrefixesScanAccumulation(avk2::getRadixSort03GlobalPrefixesScanAccumulation());
-    avk2::KernelSource vk_radixSort04Scatter(avk2::getRadixSort04Scatter());
+    checkSmallCases();
 
     FastRandom r;
-
-    int n = 100*1000*1000; // TODO при отладке используйте минимальное n (например n=5 или n=10) при котором воспроизводится бага
-    int max_value = std::numeric_limits<int>::max(); // TODO при отладке используйте минимальное max_value (например max_value=8) при котором воспроизводится бага
+    const int n = 100 * 1000 * 1000;
+    const int max_value = std::numeric_limits<int>::max();
     std::vector<unsigned int> as(n, 0);
-    std::vector<unsigned int> sorted(n, 0);
     for (size_t i = 0; i < n; ++i) {
         as[i] = r.next(0, max_value);
     }
@@ -74,8 +152,8 @@ void run(int argc, char** argv)
         rassert(!all_attempts_missed, 4353245123412);
     }
 
+    std::vector<unsigned int> sorted = as;
     {
-        sorted = as;
         std::cout << "sorting on CPU..." << std::endl;
         timer t;
         std::sort(sorted.begin(), sorted.end());
@@ -86,57 +164,14 @@ void run(int argc, char** argv)
         std::cout << "CPU std::sort effective RAM bandwidth: " << memory_size_gb / elapsed << " GB/s (" << n / 1e6 / elapsed << " uint millions/s)" << std::endl;
     }
 
-    // Аллоцируем буферы в VRAM
-    gpu::gpu_mem_32u input_gpu(n);
-    gpu::gpu_mem_32u buffer1_gpu(n), buffer2_gpu(n), buffer3_gpu(n), buffer4_gpu(n); // TODO это просто шаблонка, можете переименовать эти буферы, сделать другого размера/типа, удалить часть, добавить новые
-    gpu::gpu_mem_32u buffer_output_gpu(n);
-
-    // Прогружаем входные данные по PCI-E шине: CPU RAM -> GPU VRAM
+    gpu::gpu_mem_32u input_gpu(n), output_gpu(n);
     input_gpu.writeN(as.data(), n);
-    // Советую занулить (или еще лучше - заполнить какой-то уникальной константой, например 255) все буферы
-    // В некоторых случаях это ускоряет отладку, но обратите внимание, что fill реализован через копию множества нулей по PCI-E, то есть он очень медленный
-    // Если вам нужно занулять буферы в процессе вычислений - используйте кернел который это сделает (см. кернел fill_buffer_with_zeros)
-    buffer1_gpu.fill(255);
-    buffer2_gpu.fill(255);
-    buffer3_gpu.fill(255);
-    buffer4_gpu.fill(255);
-    buffer_output_gpu.fill(255);
+    RadixSort sorter(n);
 
-    // Запускаем кернел (несколько раз и с замером времени выполнения)
     std::vector<double> times;
-    for (int iter = 0; iter < 10; ++iter) { // TODO при отладке запускайте одну итерацию
+    for (int iter = 0; iter < 10; ++iter) {
         timer t;
-
-        // Запускаем кернел, с указанием размера рабочего пространства и передачей всех аргументов
-        // Если хотите - можете удалить ветвление здесь и оставить только тот код который соответствует вашему выбору API
-        if (context.type() == gpu::Context::TypeOpenCL) {
-            // TODO
-            throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
-            // ocl_fillBufferWithZeros.exec();
-            // ocl_radixSort01LocalCounting.exec();
-            // ocl_radixSort02GlobalPrefixesScanSumReduction.exec();
-            // ocl_radixSort03GlobalPrefixesScanAccumulation.exec();
-            // ocl_radixSort04Scatter.exec();
-        } else if (context.type() == gpu::Context::TypeCUDA) {
-            // TODO
-            throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
-            // cuda::fill_buffer_with_zeros();
-            // cuda::radix_sort_01_local_counting();
-            // cuda::radix_sort_02_global_prefixes_scan_sum_reduction();
-            // cuda::radix_sort_03_global_prefixes_scan_accumulation();
-            // cuda::radix_sort_04_scatter();
-        } else if (context.type() == gpu::Context::TypeVulkan) {
-            // TODO
-            throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
-            // vk_fillBufferWithZeros.exec();
-            // vk_radixSort01LocalCounting.exec();
-            // vk_radixSort02GlobalPrefixesScanSumReduction.exec();
-            // vk_radixSort03GlobalPrefixesScanAccumulation.exec();
-            // vk_radixSort04Scatter.exec();
-        } else {
-            rassert(false, 4531412341, context.type());
-        }
-
+        sorter.sort(input_gpu, output_gpu);
         times.push_back(t.elapsed());
     }
     std::cout << "GPU radix-sort times (in seconds) - " << stats::valuesStatsLine(times) << std::endl;
@@ -145,20 +180,12 @@ void run(int argc, char** argv)
     double memory_size_gb = sizeof(unsigned int) * 2 * n / 1024.0 / 1024.0 / 1024.0;
     std::cout << "GPU radix-sort median effective VRAM bandwidth: " << memory_size_gb / stats::median(times) << " GB/s (" << n / 1e6 / stats::median(times) << " uint millions/s)" << std::endl;
 
-    // Считываем результат по PCI-E шине: GPU VRAM -> CPU RAM
-    std::vector<unsigned int> gpu_sorted = buffer_output_gpu.readVector();
-
-    // Сверяем результат
-    for (size_t i = 0; i < n; ++i) {
-        rassert(sorted[i] == gpu_sorted[i], 566324523452323, sorted[i], gpu_sorted[i], i);
-    }
-
-    // Проверяем что входные данные остались нетронуты (ведь мы их переиспользуем от итерации к итерации)
-    std::vector<unsigned int> input_values = input_gpu.readVector();
-    for (size_t i = 0; i < n; ++i) {
-        rassert(input_values[i] == as[i], 6573452432, input_values[i], as[i]);
-    }
+    checkResult(output_gpu, sorted);
+    checkResult(input_gpu, as);
+    std::cout << "Radix sort verified, input unchanged" << std::endl;
 }
+
+} // namespace
 
 int main(int argc, char** argv)
 {
@@ -167,16 +194,8 @@ int main(int argc, char** argv)
         run(argc, argv);
     } catch (std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;
-        if (e.what() == DEVICE_NOT_SUPPORT_API) {
-            // Возвращаем exit code = 0 чтобы на CI не было красного крестика о неуспешном запуске из-за выбора CUDA API (его нет на процессоре - т.е. в случае CI на GitHub Actions)
-            exit_code = 0;
-        } else if (e.what() == CODE_IS_NOT_IMPLEMENTED) {
-            // Возвращаем exit code = 0 чтобы на CI не было красного крестика о неуспешном запуске из-за того что задание еще не выполнено
-            exit_code = 0;
-        } else {
-            // Выставляем ненулевой exit code, чтобы сообщить, что случилась ошибка
+        if (e.what() != DEVICE_NOT_SUPPORT_API)
             exit_code = 1;
-        }
     }
 
     // we need to gracefully clear Vulkan context before it is too late (otherwise we encounter segfault on some systems)

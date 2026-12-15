@@ -5,14 +5,36 @@
 #include "helpers/rassert.cl"
 #include "../defines.h"
 
-__attribute__((reqd_work_group_size(1, 1, 1)))
+__attribute__((reqd_work_group_size(RADIX_GROUP_SIZE, 1, 1)))
 __kernel void radix_sort_01_local_counting(
-    // это лишь шаблон! смело меняйте аргументы и используемые буфера! можете сделать даже больше кернелов, если это вызовет затруднения - смело спрашивайте в чате
-    // НЕ ПОДСТРАИВАЙТЕСЬ ПОД СИСТЕМУ! СВЕРНИТЕ С РЕЛЬС!! БУНТ!!! АНТИХАЙП!11!!1
-    __global const uint* buffer1,
-    __global       uint* buffer2,
-    unsigned int a1,
-    unsigned int a2)
+    __global const uint* keys,
+    __global uint* counts,
+    uint n,
+    uint shift)
 {
-    // TODO
+    const uint lane = get_local_id(0);
+    const uint block = get_group_id(0);
+    // Несколько копий гистограммы снижают конкуренцию за один счётчик.
+    const uint copies = RADIX_GROUP_SIZE / RADIX_BUCKETS;
+    __local uint hist[RADIX_GROUP_SIZE];
+    hist[lane] = 0;
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    #pragma unroll
+    for (uint i = 0; i < RADIX_KEYS_PER_ITEM; ++i) {
+        const uint index = block * RADIX_BLOCK_SIZE + i * RADIX_GROUP_SIZE + lane;
+        if (index < n) {
+            const uint digit = (keys[index] >> shift) & (RADIX_BUCKETS - 1);
+            atomic_inc(&hist[digit * copies + lane % copies]);
+        }
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+
+    // Сначала разряд, затем блок. Один scan даст смещения и разрядов, и блоков.
+    if (lane < RADIX_BUCKETS) {
+        uint sum = 0;
+        for (uint i = 0; i < copies; ++i)
+            sum += hist[lane * copies + i];
+        counts[lane * get_num_groups(0) + block] = sum;
+    }
 }
