@@ -1,15 +1,14 @@
-#include <libbase/stats.h>
-#include <libutils/misc.h>
+#include <tuple>
+#include <vector>
 
+#include <libbase/stats.h>
 #include <libbase/timer.h>
 #include <libbase/fast_random.h>
 #include <libgpu/vulkan/engine.h>
-#include <libgpu/vulkan/tests/test_utils.h>
+#include <libutils/misc.h>
 
 #include "kernels/defines.h"
 #include "kernels/kernels.h"
-
-#include <fstream>
 
 std::tuple<std::vector<unsigned int>, std::vector<unsigned int>, std::vector<unsigned int>> generate_csr_matrix(
     unsigned int nrows, unsigned int ncols,
@@ -80,34 +79,12 @@ std::vector<unsigned int> sparse_csr_matrix_vector_multiplication(
 
 void run(int argc, char** argv)
 {
-    // chooseGPUVkDevices:
-    // - Если не доступо ни одного устройства - кинет ошибку
-    // - Если доступно ровно одно устройство - вернет это устройство
-    // - Если доступно N>1 устройства:
-    //   - Если аргументов запуска нет или переданное число не находится в диапазоне от 0 до N-1 - кинет ошибку
-    //   - Если аргумент запуска есть и он от 0 до N-1 - вернет устройство под указанным номером
     gpu::Device device = gpu::chooseGPUDevice(gpu::selectAllDevices(ALL_GPUS, true), argc, argv);
-
-    // TODO 000 сделайте здесь свой выбор API - если он отличается от OpenCL то в этой строке нужно заменить TypeOpenCL на TypeCUDA или TypeVulkan
-    // TODO 000 после этого изучите этот код, запустите его, изучите соответсвующий вашему выбору кернел - src/kernels/<ваш выбор>/aplusb.<ваш выбор>
-    // TODO 000 P.S. если вы выбрали CUDA - не забудьте установить CUDA SDK и добавить -DGPU_CUDA_SUPPORT=ON в CMake options
-    // TODO 010 P.S. так же в случае CUDA - добавьте в CMake options (НЕ меняйте сами CMakeLists.txt чтобы не менять окружение тестирования):
-    // TODO 010 "-DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_FLAGS=-lineinfo" (первое - чтобы включить поддержку WMMA, второе - чтобы compute-sanitizer и профилировщик знали номера строк кернела)
     gpu::Context context = activateContext(device, gpu::Context::TypeOpenCL);
-    // OpenCL - рекомендуется как вариант по умолчанию, можно выполнять на CPU, есть printf, есть аналог valgrind/cuda-memcheck - https://github.com/jrprice/Oclgrind
-    // CUDA   - рекомендуется если у вас NVIDIA видеокарта, есть printf, т.к. в таком случае вы сможете пользоваться профилировщиком (nsight-compute) и санитайзером (compute-sanitizer, это бывший cuda-memcheck)
-    // Vulkan - не рекомендуется, т.к. писать код (compute shaders) на шейдерном языке GLSL на мой взгляд менее приятно чем в случае OpenCL/CUDA
-    //          если же вас это не останавливает - профилировщик (nsight-systems) при запуске на NVIDIA тоже работает (хоть и менее мощный чем nsight-compute)
-    //          кроме того есть debugPrintfEXT(...) для вывода в консоль с видеокарты
-    //          кроме того используемая библиотека поддерживает rassert-проверки (своеобразные инварианты с уникальным числом) на видеокарте для Vulkan
+    ocl::KernelSource spmv(ocl::getSparseCSRMatrixVectorMult());
+    spmv.precompile();
 
-    ocl::KernelSource ocl_spvm(ocl::getSparseCSRMatrixVectorMult());
-
-    avk2::KernelSource vk_spvm(avk2::getSparseCSRMatrixVectorMult());
-
-    FastRandom r;
-
-    const unsigned int nrows = 1000*1000; // TODO при отладке используйте минимальное n (например n=5 или n=10) при котором воспроизводится бага
+    const unsigned int nrows = 1000*1000;
     const unsigned int ncols = 1000*1000;
     const unsigned int max_value = 1000;
     std::cout << "Evaluating CSR matrix nrows x ncols=" << nrows << "x" << ncols << " with values in range [0; " << max_value << "]" << std::endl;
@@ -121,19 +98,18 @@ void run(int argc, char** argv)
     };
     double cpu_bandwidth_sum = 0.0, gpu_bandwidth_sum = 0.0;
     double cpu_throughput_sum = 0.0, gpu_throughput_sum = 0.0;
-    for (auto [min_nnz_per_row, max_nnz_per_col]: evaluated_min_max_nnz_per_row) {
+    for (auto [min_nnz_per_row, max_nnz_per_row]: evaluated_min_max_nnz_per_row) {
         std::cout << "____________________________________________________________________________________________" << std::endl;
-        const auto [csr_row_offsets, csr_columns, csr_values] = generate_csr_matrix(nrows, ncols, min_nnz_per_row, max_nnz_per_col, max_value);
+        const auto [csr_row_offsets, csr_columns, csr_values] = generate_csr_matrix(nrows, ncols, min_nnz_per_row, max_nnz_per_row, max_value);
         const std::vector<unsigned int> vector_values = generate_vector(ncols, max_value);
-        const unsigned int number_of_non_zero_values = csr_row_offsets[nrows];
-        const unsigned int nnz = number_of_non_zero_values;
+        const unsigned int nnz = csr_row_offsets[nrows];
 
         std::vector<unsigned int> nnz_per_row(nrows);
         for (int row = 0; row < nrows; ++row) {
             nnz_per_row[row] = csr_row_offsets[row + 1] - csr_row_offsets[row];
         }
 
-        std::cout << "Evaluating with NNZ per row in range [" << min_nnz_per_row << "; " << max_nnz_per_col << "], median NNZ per row=" << stats::median(nnz_per_row) << ", total NNZ=" << nnz << "..." << std::endl;
+        std::cout << "Evaluating with NNZ per row in range [" << min_nnz_per_row << "; " << max_nnz_per_row << "], median NNZ per row=" << stats::median(nnz_per_row) << ", total NNZ=" << nnz << "..." << std::endl;
 
         timer t;
         const std::vector<unsigned int> cpu_results = sparse_csr_matrix_vector_multiplication(csr_row_offsets, csr_columns, csr_values, vector_values, nrows, ncols);
@@ -153,37 +129,23 @@ void run(int argc, char** argv)
         csr_values_gpu.writeN(csr_values.data(), csr_values.size());
         vector_values_gpu.writeN(vector_values.data(), vector_values.size());
 
-        // Советую занулить (или еще лучше - заполнить какой-то уникальной константой, например 255) все буферы
-        // В некоторых случаях это ускоряет отладку, но обратите внимание, что fill реализован через копию множества нулей по PCI-E, то есть он очень медленный
-        // Если вам нужно занулять буферы в процессе вычислений - создайте кернел который это сделает
-        output_vector_values_gpu.fill(255);
+        // Около четырёх элементов на поток. Все потоки одной строки входят в одну рабочую группу.
+        static_assert((SMALL_GROUP_SIZE & (SMALL_GROUP_SIZE - 1)) == 0 && GROUP_SIZE % SMALL_GROUP_SIZE == 0);
+        unsigned int threads_per_row = 1;
+        while (threads_per_row < SMALL_GROUP_SIZE && 4 * threads_per_row < nnz / nrows)
+            threads_per_row *= 2;
 
-        // Запускаем кернел (несколько раз и с замером времени выполнения)
+        const gpu::WorkSize work(GROUP_SIZE, size_t(nrows) * threads_per_row);
         std::vector<double> times;
-        for (int iter = 0; iter < 10; ++iter) { // TODO при отладке запускайте одну итерацию
+        for (int iter = 0; iter < 10; ++iter) {
             t.restart();
-
-            // Запускаем кернел, с указанием размера рабочего пространства и передачей всех аргументов
-            // Если хотите - можете удалить ветвление здесь и оставить только тот код который соответствует вашему выбору API
-            if (context.type() == gpu::Context::TypeOpenCL) {
-                // TODO
-                throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
-            } else if (context.type() == gpu::Context::TypeCUDA) {
-                // TODO
-                throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
-            } else if (context.type() == gpu::Context::TypeVulkan) {
-                // TODO
-                throw std::runtime_error(CODE_IS_NOT_IMPLEMENTED);
-            } else {
-                rassert(false, 4531412341, context.type());
-            }
-
+            spmv.exec(work, csr_row_offsets_gpu, csr_columns_gpu, csr_values_gpu,
+                vector_values_gpu, output_vector_values_gpu, nrows, threads_per_row);
             times.push_back(t.elapsed());
         }
 
         std::cout << "GPU SpMV (sparse matrix-vector multiplication) times (in seconds) - " << stats::valuesStatsLine(times) << std::endl;
 
-        // Вычисляем достигнутую эффективную пропускную способность видеопамяти (из соображений что мы отработали в один проход - считали массив и сохранили его переупорядоченным)
         double gpu_elapsed = stats::median(times);
         std::cout << "GPU SpMV median effective VRAM bandwidth: " << memory_size_gb / gpu_elapsed << " GB/s (" << nnz / 1e6 / gpu_elapsed << " uint millions/s)" << std::endl;
 
@@ -221,16 +183,8 @@ int main(int argc, char** argv)
         run(argc, argv);
     } catch (std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;
-        if (e.what() == DEVICE_NOT_SUPPORT_API) {
-            // Возвращаем exit code = 0 чтобы на CI не было красного крестика о неуспешном запуске из-за выбора CUDA API (его нет на процессоре - т.е. в случае CI на GitHub Actions)
-            exit_code = 0;
-        } else if (e.what() == CODE_IS_NOT_IMPLEMENTED) {
-            // Возвращаем exit code = 0 чтобы на CI не было красного крестика о неуспешном запуске из-за того что задание еще не выполнено
-            exit_code = 0;
-        } else {
-            // Выставляем ненулевой exit code, чтобы сообщить, что случилась ошибка
+        if (e.what() != DEVICE_NOT_SUPPORT_API)
             exit_code = 1;
-        }
     }
 
     // we need to gracefully clear Vulkan context before it is too late (otherwise we encounter segfault on some systems)
