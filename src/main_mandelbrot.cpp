@@ -126,8 +126,9 @@ void run(int argc, char** argv)
 
                     // _______________________________CUDA___________________________________________
                 } else if (context.type() == gpu::Context::TypeCUDA) {
-                    work_goup = gpu::WorkSize work_goup(16, 16, 2048, 2048);
-                    cuda::mandelbrot(work_goup, gpu_results, width, height, fromX, fromY, sizeX, sizeY, iters, isSmoothing);
+                    gpu::WorkSize work_group(16, 16, width, height);
+                    cuda::mandelbrot(work_group, gpu_results, width, height, centralX - sizeX / 2.0f, centralY - sizeY / 2.0f, sizeX, sizeY, iterationsLimit, isSmoothing);
+
                     // _______________________________Vulkan_________________________________________
                 } else if (context.type() == gpu::Context::TypeVulkan) {
                     typedef unsigned int uint;

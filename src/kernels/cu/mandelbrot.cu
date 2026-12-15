@@ -16,6 +16,7 @@ __global__ void mandelbrot(float* results,
     const unsigned int i = blockIdx.x * blockDim.x + threadIdx.x;
     const unsigned int j = blockIdx.y * blockDim.y + threadIdx.y;
 
+    if (i >= width || j >= height) return;
 
     const float threshold = 256.0f;
     const float threshold2 = threshold * threshold;
@@ -25,7 +26,7 @@ __global__ void mandelbrot(float* results,
 
     float x = x0;
     float y = y0;
-    
+
     int iter = 0;
     for(; iter < iters; ++iter){
         float xPrev = x;
