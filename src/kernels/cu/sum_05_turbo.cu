@@ -14,6 +14,9 @@ __global__ void sum_05_turbo(
     const uint index = blockIdx.x * blockDim.x + threadIdx.x;
     const uint local_index = threadIdx.x;
 
+    const uint block_data_size = GROUP_SIZE/32;
+    __shared__ uint block_data[block_data_size];
+
     uint me = (index < n) ? a[index] : 0;
 
     for (int i = 16; i > 1; i /= 2){
@@ -22,7 +25,14 @@ __global__ void sum_05_turbo(
     me += __shfl_down_sync(0xffffffff, me, 1);
 
     if (local_index % 32 == 0) {
-        atomicAdd(sum, me);
+        block_data[local_index / 32] = me;
+        __syncthreads();
+        if (local_index == 0){
+            for(int i = 1; i < block_data_size; i ++){
+                me += block_data[i];
+            }
+            atomicAdd(sum, me);
+        }
     }
 }
 
