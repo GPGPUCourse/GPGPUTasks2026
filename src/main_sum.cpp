@@ -155,7 +155,7 @@ void run(int argc, char** argv)
                         src->readN(&gpu_sum, 1);
                     } else if (algorithm == "05 turbo reduction") {
                         sum_accum_gpu.fill(0);
-                        cuda::sum_05_turbo(gpu::WorkSize(GROUP_SIZE, n), input_gpu, sum_accum_gpu, n);
+                        cuda::sum_05_turbo(gpu::WorkSize(GROUP_SIZE, n / 4), input_gpu, sum_accum_gpu, n);
                         sum_accum_gpu.readN(&gpu_sum, 1);
                     } else {
                         rassert(false, 652345234321, algorithm, algorithm_index);

@@ -17,7 +17,15 @@ __global__ void sum_05_turbo(
     const uint block_data_size = GROUP_SIZE/32;
     __shared__ uint block_data[block_data_size];
 
-    uint me = (index < n) ? a[index] : 0;
+    uint me = 0;
+    const uint4* a4 = (const uint4*) a;
+    for (uint i = index; i < n /4; i += gridDim.x * blockDim.x){
+        uint4 v = a4[i];
+        me += v.x + v.y + v.z + v.w;
+    }
+    for (uint i = n / 4 * 4 + index; i < n; i += gridDim.x * blockDim.x){
+        me += a[i];
+    }
 
     for (int i = 16; i > 1; i /= 2){
         me += __shfl_down_sync(0xffffffff, me, i);
@@ -26,13 +34,13 @@ __global__ void sum_05_turbo(
 
     if (local_index % 32 == 0) {
         block_data[local_index / 32] = me;
-        __syncthreads();
-        if (local_index == 0){
-            for(int i = 1; i < block_data_size; i ++){
-                me += block_data[i];
-            }
-            atomicAdd(sum, me);
+    }
+    __syncthreads();
+    if (local_index == 0){
+        for(int i = 1; i < block_data_size; i ++){
+            me += block_data[i];
         }
+        atomicAdd(sum, me);
     }
 }
 
