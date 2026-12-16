@@ -1,3 +1,4 @@
+#include <libgpu/opencl/engine.h>
 #include <libbase/stats.h>
 #include <libutils/misc.h>
 
@@ -49,7 +50,7 @@ void run(int argc, char** argv)
     // TODO 000 P.S. если вы выбрали CUDA - не забудьте установить CUDA SDK и добавить -DGPU_CUDA_SUPPORT=ON в CMake options
     // TODO 010 P.S. так же в случае CUDA - добавьте в CMake options (НЕ меняйте сами CMakeLists.txt чтобы не менять окружение тестирования):
     // TODO 010 "-DCMAKE_CUDA_ARCHITECTURES=75 -DCMAKE_CUDA_FLAGS=-lineinfo" (первое - чтобы включить поддержку WMMA, второе - чтобы compute-sanitizer и профилировщик знали номера строк кернела)
-    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeCUDA; // можете использовать любое API (в т.ч. Vulkan compute shader)
+    gpu::Context::Type api_for_sw_rasterization = gpu::Context::TypeOpenCL; // можете использовать любое API (в т.ч. Vulkan compute shader)
     std::string sw_context_name = api_for_sw_rasterization == gpu::Context::TypeOpenCL ? "OpenCL" : api_for_sw_rasterization == gpu::Context::TypeCUDA ? "CUDA" : "Vulkan";
     std::cout << "[SW GPGPU] API for software GPGPU rasterization: " << sw_context_name << std::endl;
     // OpenCL - рекомендуется как вариант по умолчанию, можно выполнять на CPU, есть printf, есть аналог valgrind/cuda-memcheck - https://github.com/jrprice/Oclgrind
@@ -60,7 +61,6 @@ void run(int argc, char** argv)
     //          кроме того используемая библиотека поддерживает rassert-проверки (своеобразные инварианты с уникальным числом) на видеокарте для Vulkan
 
     // Это вычислительные кернелы с нашей software (программную) реализацией растеризации на GPGPU
-    ocl::KernelSource ocl_sw_rasterize_normals(ocl::getSWRasterizeNormals());
     avk2::KernelSource vk_sw_rasterize_normals(avk2::getSWRasterizeNormals());
 
     // Это вершинный + фрагментный шейдеры которые позволят получить hardware baseline растеризации (мы используем Vulkan API, но альтернативно это мог бы быть OpenGL)
@@ -93,6 +93,7 @@ void run(int argc, char** argv)
         timer loading_scene_t;
         SceneGeometry scene = loadScene(scene_path);
         // если на каком-то датасете падает - удобно взять подможество треугольников - например просто вызовите scene.faces.resize(10000);
+        rassert(scene.vertices.size() <= UINT32_MAX / 3 && scene.faces.size() <= UINT32_MAX / 3, 84023019);
         const unsigned int nvertices = scene.vertices.size();
         const unsigned int nfaces = scene.faces.size();
         rassert(nvertices > 0, 546345423523143);
@@ -109,19 +110,19 @@ void run(int argc, char** argv)
         double loading_data_time = loading_scene_t.elapsed();
         std::cout << "Scene " << scene_name << " loaded: " << nvertices << " vertices, " << nfaces << " faces in " << loading_data_time << " sec" << std::endl;
         std::cout << "Camera framebuffer size: " << width << "x" << height << std::endl;
-        rassert(width > 0 && height > 0, 83412533);
+        rassert(width > 0 && height > 0 && width <= (INT_MAX - 512) / 256 && height <= (INT_MAX - 512) / 256, 83412533);
 
         // Та же камера, что в task08, но вместо луча по пикселю строим проекцию вершины.
         // MeshLab задаёт near/far с учётом масштаба trackball; переводим их в единицы сцены.
         rassert(camera.view.track_scale > 0 && camera.view.near_plane > 0 &&
                 camera.view.far_plane > camera.view.near_plane, 83021401);
-        const float near = camera.view.near_plane / camera.view.track_scale;
-        const float far = camera.view.far_plane / camera.view.track_scale;
+        const float near_distance = camera.view.near_plane / camera.view.track_scale;
+        const float far_distance = camera.view.far_plane / camera.view.track_scale;
         const float sx = 2.0f * camera.K.fx / width;
         const float sy = -2.0f * camera.K.fy / height;
         const float ox = 2.0f * camera.K.cx / width - 1.0f;
         const float oy = 2.0f * camera.K.cy / height - 1.0f;
-        const float z_scale = far / (far - near);
+        const float z_scale = far_distance / (far_distance - near_distance);
         // X_cam = R * X_world + t, как в camera_reader.cpp. Камера смотрит вдоль -Z.
         const float *R = camera.E.R, *t = camera.E.t;
         const point4f x_cam(R[0], R[1], R[2], t[0]);
@@ -131,7 +132,7 @@ void run(int argc, char** argv)
         // u = fx * X_cam / w + cx, v = cy - fy * Y_cam / w; записываем в clip space.
         const point4f x_clip = x_cam * sx + w * ox;
         const point4f y_clip = y_cam * sy + w * oy;
-        const point4f z_clip = (w - point4f(0, 0, 0, near)) * z_scale;
+        const point4f z_clip = (w - point4f(0, 0, 0, near_distance)) * z_scale;
         const ProjectionGPU projection{{
             {x_clip.x, x_clip.y, x_clip.z, x_clip.w},
             {y_clip.x, y_clip.y, y_clip.z, y_clip.w},
@@ -237,10 +238,17 @@ void run(int argc, char** argv)
             std::cout << "___________________" << std::endl;
             timer sw_total_t;
             gpu::Context sw_context = activateContext(device, api_for_sw_rasterization);
-            if (sw_context.type() == gpu::Context::TypeOpenCL) {
-                rassert(sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics"),
-                        "The selected OpenCL device must support cl_khr_int64_base_atomics");
+            const bool use_opencl = sw_context.type() == gpu::Context::TypeOpenCL;
+            const bool use_atomic_min = use_opencl && sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_extended_atomics");
+            if (use_opencl) {
+                rassert(use_atomic_min || sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics"),
+                        "The selected OpenCL device must support 64-bit depth atomics");
+                std::cout << "OpenCL depth test: " << (use_atomic_min ? "atom_min" : "CAS") << std::endl;
             }
+            const auto &ocl_program = ocl::getSWRasterizeNormals(use_atomic_min);
+            ocl::KernelSource ocl_clear_deferred(ocl_program, "sw_clear_deferred");
+            ocl::KernelSource ocl_sw_rasterize_normals(ocl_program, "sw_rasterize_normals");
+            ocl::KernelSource ocl_spans(ocl_program, "sw_rasterize_spans");
 
             // Аллоцируем буферы в VRAM. Каждый пиксель хранит глубину и RGB в одном 64-битном слове.
             static_assert(sizeof(point3f) == 3 * sizeof(float));
@@ -263,6 +271,14 @@ void run(int argc, char** argv)
             } params{projection, nfaces, narrow_cast<int>(width), narrow_cast<int>(height)};
             static_assert(sizeof(PushConstants) == 76);
 
+            gpu::gpu_mem_32u deferred, deferred_count;
+            size_t span_groups = 1;
+            if (use_opencl) {
+                deferred.resizeN(nfaces);
+                deferred_count.resizeN(1);
+                span_groups = std::min<size_t>(nfaces, 8 * sw_context.cl()->maxComputeUnits());
+            }
+
             double cleaning_framebuffers_time = 0.0;
             std::vector<double> render_times;
             for (int iter = 0; iter < niters; ++iter) {
@@ -270,10 +286,12 @@ void run(int argc, char** argv)
                 framebuffer_normals_gpu.fill(no_fragment);
                 cleaning_framebuffers_time += cleaning_framebuffers_t.elapsed();
 
-                if (sw_context.type() == gpu::Context::TypeOpenCL) {
+                if (use_opencl) {
                     timer t;
-                    ocl_sw_rasterize_normals.exec(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(),
-                                                  projection, nfaces, params.width, params.height);
+                    // The in-order queue publishes the reset and face list to the following kernels.
+                    ocl_clear_deferred.execAsynchronized(gpu::WorkSize(1, 1), deferred_count);
+                    ocl_sw_rasterize_normals.execAsynchronized(work_size, vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(), deferred, deferred_count, projection, nfaces, params.width, params.height);
+                    ocl_spans.exec(gpu::WorkSize(SW_SPAN_GROUP_SIZE, SW_SPAN_GROUP_SIZE * span_groups), vertices_gpu, faces_gpu, framebuffer_normals_gpu.clmem(), deferred, deferred_count, projection, params.width, params.height);
                     render_times.push_back(1000.0 * t.elapsed());
                 } else if (sw_context.type() == gpu::Context::TypeVulkan) {
                     auto &vk = *sw_context.vk();

@@ -50,6 +50,12 @@ function (compile_vulkan_spir outfiles program defines)
 		list(APPEND defines_separated "-DNDEBUG") # we rely on NDEBUG in common.vk on device-side (to enable/disable DEBUG_PRINTF_EXT_ENABLED)
 	endif ()
 
+	# glslc writes unescaped paths to Make-style depfiles. Relative paths also
+	# keep a checkout path containing spaces out of in-tree build dependencies.
+	file(RELATIVE_PATH shader_source "${CMAKE_CURRENT_BINARY_DIR}" "${PROJECT_SOURCE_DIR}/${program}")
+	file(RELATIVE_PATH shader_include "${CMAKE_CURRENT_BINARY_DIR}" "${libgpu_SOURCE_DIR}")
+	file(RELATIVE_PATH shader_binary "${CMAKE_CURRENT_BINARY_DIR}" "${SPIR_BINARY}")
+
 	# Subdivision into two add_custom_command(...) is required
 	# because we need to use DEPFILE (and thus cmake>=3.20) to have an automatic tracking of #include-based dependencies changes
 	# and it doesn't work (don't know why) if we specify ${VK_HEADER} as OUTPUT instead of ${SPIR_BINARY}.
@@ -71,7 +77,9 @@ function (compile_vulkan_spir outfiles program defines)
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${PROJECT_SOURCE_DIR}/${VK_DIR} # mkdir generated_kernels
 
 		# compile shader kernel into SPIR-V assembly binary file
-		COMMAND ${GLSLC_BIN} -MD -MF ${INCLUDE_DEPENDENCIES} -I${libgpu_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/${program} ${defines_separated} ${GLSLC_DEBUG_FLAG} -O -mfmt=bin -o ${SPIR_BINARY}
+		COMMAND ${GLSLC_BIN} -MD -MF ${INCLUDE_DEPENDENCIES} -I${shader_include} ${shader_source} ${defines_separated} ${GLSLC_DEBUG_FLAG} -O -mfmt=bin -o ${shader_binary}
+		WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+		VERBATIM
 	)
 	add_custom_command (
 		OUTPUT ${VK_HEADER}
