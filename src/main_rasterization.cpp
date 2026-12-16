@@ -14,6 +14,7 @@
 #include "io/scene_reader.h"
 
 #include <filesystem>
+#include <climits>
 
 // Считает сколько отличающихся пикселей (отличающихся > threshold)
 template<typename T>
