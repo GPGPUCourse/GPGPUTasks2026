@@ -1,0 +1,39 @@
+#include <libgpu/context.h>
+#include <libgpu/work_size.h>
+#include <libgpu/shared_device_buffer.h>
+
+#include <libgpu/cuda/cu/common.cu>
+
+#include "../defines.h"
+
+__global__ void sum_05_turbo(
+    const unsigned int* a,
+    unsigned int* sum,
+    unsigned int  n)
+{
+    const uint index = blockIdx.x * blockDim.x + threadIdx.x;
+    const uint local_index = threadIdx.x;
+
+    uint me = (index < n) ? a[index] : 0;
+
+    for (int i = 16; i > 1; i /= 2){
+        me += __shfl_down_sync(0xffffffff, me, i);
+    }
+    me += __shfl_down_sync(0xffffffff, me, 1);
+
+    if (local_index % 32 == 0) {
+        atomicAdd(sum, me);
+    }
+}
+
+namespace cuda {
+void sum_05_turbo(const gpu::WorkSize &workSize,
+    const gpu::gpu_mem_32u &a, gpu::gpu_mem_32u &sum, unsigned int n)
+{
+    gpu::Context context;
+    rassert(context.type() == gpu::Context::TypeCUDA, 6573652345239, context.type());
+    cudaStream_t stream = context.cudaStream();
+    ::sum_05_turbo<<<workSize.cuGridSize(), workSize.cuBlockSize(), 0, stream>>>(a.cuptr(), sum.cuptr(), n);
+    CUDA_CHECK_KERNEL(stream);
+}
+} // namespace cuda

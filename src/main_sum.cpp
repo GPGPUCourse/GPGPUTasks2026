@@ -90,6 +90,7 @@ void run(int argc, char** argv)
         "02 atomicAdd but each workItem loads K values",
         "03 local memory and atomicAdd from master thread",
         "04 local reduction",
+        "05 turbo reduction",
     };
 
     for (size_t algorithm_index = 0; algorithm_index < algorithm_names.size(); ++algorithm_index) {
@@ -152,6 +153,10 @@ void run(int argc, char** argv)
                             dst = (dst == &reduction_buffer1_gpu) ? &reduction_buffer2_gpu : &reduction_buffer1_gpu;
                         }
                         src->readN(&gpu_sum, 1);
+                    } else if (algorithm == "05 turbo reduction") {
+                        sum_accum_gpu.fill(0);
+                        cuda::sum_05_turbo(gpu::WorkSize(GROUP_SIZE, n), input_gpu, sum_accum_gpu, n);
+                        sum_accum_gpu.readN(&gpu_sum, 1);
                     } else {
                         rassert(false, 652345234321, algorithm, algorithm_index);
                     }
