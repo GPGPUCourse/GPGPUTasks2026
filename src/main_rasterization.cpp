@@ -240,7 +240,7 @@ void run(int argc, char** argv)
             timer sw_total_t;
             gpu::Context sw_context = activateContext(device, api_for_sw_rasterization);
             const bool use_opencl = sw_context.type() == gpu::Context::TypeOpenCL;
-            const bool use_atomic_min = use_opencl && sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_extended_atomics");
+            const bool use_atomic_min = use_opencl && !device.isCPU() && sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_extended_atomics");
             if (use_opencl) {
                 rassert(use_atomic_min || sw_context.cl()->deviceInfo().hasExtension("cl_khr_int64_base_atomics"),
                         "The selected OpenCL device must support 64-bit depth atomics");
