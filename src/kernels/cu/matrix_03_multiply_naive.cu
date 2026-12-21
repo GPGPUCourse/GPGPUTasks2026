@@ -15,7 +15,16 @@ __global__ void matrix_multiply_naive(
                        unsigned int h,
                        unsigned int k)
 {
-    // TODO
+    const unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
+
+    if (x < w && y < h) {
+        float s = 0.0f;
+        for (unsigned int i = 0; i < k; ++i) {
+            s += a[y * k + i] * b[i * w + x];
+        }
+        c[y * w + x] = s;
+    }
 }
 
 namespace cuda {

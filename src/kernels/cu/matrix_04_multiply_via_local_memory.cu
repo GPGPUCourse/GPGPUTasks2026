@@ -15,7 +15,29 @@ __global__ void matrix_multiply_via_local_memory(
                        unsigned int h,
                        unsigned int k)
 {
-    // TODO
+    __shared__ float tile_a[GROUP_SIZE_Y][GROUP_SIZE_X];
+    __shared__ float tile_b[GROUP_SIZE_Y][GROUP_SIZE_X];
+
+    const unsigned int lx = threadIdx.x;
+    const unsigned int ly = threadIdx.y;
+    const unsigned int x = blockIdx.x * GROUP_SIZE_X + lx;
+    const unsigned int y = blockIdx.y * GROUP_SIZE_Y + ly;
+
+    float s = 0.0f;
+    for (unsigned int t = 0; t < k; t += GROUP_SIZE_X) {
+        tile_a[ly][lx] = (y < h && t + lx < k) ? a[y * k + t + lx] : 0.0f;
+        tile_b[ly][lx] = (t + ly < k && x < w) ? b[(t + ly) * w + x] : 0.0f;
+        __syncthreads();
+
+        for (unsigned int i = 0; i < GROUP_SIZE_X; ++i) {
+            s += tile_a[ly][i] * tile_b[i][lx];
+        }
+        __syncthreads();
+    }
+
+    if (x < w && y < h) {
+        c[y * w + x] = s;
+    }
 }
 
 namespace cuda {

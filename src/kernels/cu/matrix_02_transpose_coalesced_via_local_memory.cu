@@ -13,7 +13,23 @@ __global__ void matrix_transpose_coalesced_via_local_memory(
                              unsigned int w,
                              unsigned int h)
 {
-    // TODO
+    __shared__ float tile[GROUP_SIZE_Y][GROUP_SIZE_X + 1];
+
+    const unsigned int lx = threadIdx.x;
+    const unsigned int ly = threadIdx.y;
+    const unsigned int x = blockIdx.x * GROUP_SIZE_X + lx;
+    const unsigned int y = blockIdx.y * GROUP_SIZE_Y + ly;
+
+    if (x < w && y < h) {
+        tile[ly][lx] = matrix[y * w + x];
+    }
+    __syncthreads();
+
+    const unsigned int tx = blockIdx.y * GROUP_SIZE_Y + lx;
+    const unsigned int ty = blockIdx.x * GROUP_SIZE_X + ly;
+    if (tx < h && ty < w) {
+        transposed_matrix[ty * h + tx] = tile[lx][ly];
+    }
 }
 
 namespace cuda {
