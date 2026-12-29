@@ -25,7 +25,7 @@ __global__ void merge_sort(
     int local_index = i % sorted_k;
     int local_element = input_data[i];
 
-    int offset = is_first ? (block_index + 1) * sorted_k : (block_index - 1) * sorted_k;
+    int offset = (block_index + 2 * is_first - 1) * sorted_k;
 
     int l = -1;
     int r = sorted_k;
