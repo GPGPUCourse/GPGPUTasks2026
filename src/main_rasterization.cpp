@@ -1,5 +1,8 @@
 #include <libbase/stats.h>
 #include <libutils/misc.h>
+#ifdef CUDA_SUPPORT
+#include <cuda_runtime.h>
+#endif
 
 #include <libbase/timer.h>
 #include <libimages/debug_io.h>
@@ -262,12 +265,22 @@ void run(int argc, char** argv)
                 int width, height;
             } params{projection, nfaces, narrow_cast<int>(width), narrow_cast<int>(height)};
             static_assert(sizeof(PushConstants) == 76);
-
             double cleaning_framebuffers_time = 0.0;
             std::vector<double> render_times;
             for (int iter = 0; iter < niters; ++iter) {
                 timer cleaning_framebuffers_t;
-                framebuffer_normals_gpu.fill(no_fragment);
+                if (sw_context.type() == gpu::Context::TypeCUDA) {
+#ifdef CUDA_SUPPORT
+                    // CUDA memset stays on the GPU; fill() would upload a host vector over PCIe every frame.
+                    const cudaError_t clear_status = cudaMemsetAsync(framebuffer_normals_gpu.cuptr(), 0xff,
+                        npixels * sizeof(uint64_t), sw_context.cudaStream());
+                    rassert(clear_status == cudaSuccess, 83021403, cudaGetErrorString(clear_status));
+#else
+                    framebuffer_normals_gpu.fill(no_fragment);
+#endif
+                } else {
+                    framebuffer_normals_gpu.fill(no_fragment);
+                }
                 cleaning_framebuffers_time += cleaning_framebuffers_t.elapsed();
 
                 if (sw_context.type() == gpu::Context::TypeOpenCL) {
