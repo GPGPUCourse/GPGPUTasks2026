@@ -1,30 +1,40 @@
+#include <cstdint>
+
 #include <libgpu/context.h>
-#include <libgpu/work_size.h>
+#include <libgpu/cuda/utils.h>
 #include <libgpu/shared_device_buffer.h>
 
-#include <libgpu/cuda/cu/common.cu>
-
-#include "helpers/rassert.cu"
-#include "../defines.h"
-
-__global__ void prefix_sum_01_reduction(
-    // это лишь шаблон! смело меняйте аргументы и используемые буфера! можете сделать даже больше кернелов, если это вызовет затруднения - смело спрашивайте в чате
-    // НЕ ПОДСТРАИВАЙТЕСЬ ПОД СИСТЕМУ! СВЕРНИТЕ С РЕЛЬС!! БУНТ!!! АНТИХАЙП!11!!1
-    const unsigned int* pow2_sum, // contains n values
-          unsigned int* next_pow2_sum, // will contain (n+1)/2 values
-    unsigned int n)
-{
-    // TODO
-}
+#include "prefix_sum.cuh"
 
 namespace cuda {
-void prefix_sum_01_reduction(const gpu::WorkSize &workSize,
-            const gpu::gpu_mem_32u &pow2_sum, gpu::gpu_mem_32u &next_pow2_sum, unsigned int n)
+
+static unsigned tileCount(unsigned n)
 {
-    gpu::Context context;
-    rassert(context.type() == gpu::Context::TypeCUDA, 34523543124312, context.type());
-    cudaStream_t stream = context.cudaStream();
-    ::prefix_sum_01_reduction<<<workSize.cuGridSize(), workSize.cuBlockSize(), 0, stream>>>(pow2_sum.cuptr(), next_pow2_sum.cuptr(), n);
-    CUDA_CHECK_KERNEL(stream);
+    return n / scan::tileSize + (n % scan::tileSize != 0);
 }
+
+size_t prefix_sum_workspace_bytes(unsigned n)
+{
+    // One tile counter followed by one descriptor per tile.
+    return (1 + tileCount(n)) * sizeof(scan::Descriptor);
+}
+
+void prefix_sum(const gpu::gpu_mem_32u& input, gpu::gpu_mem_32u& output,
+                gpu::shared_device_buffer& workspace, unsigned n)
+{
+    if (!n) return;
+    rassert(input.number() >= n && output.number() >= n, 34523543124312, n);
+    rassert(workspace.size() >= prefix_sum_workspace_bytes(n), 34523543124313, n);
+    rassert(std::uintptr_t(input.cuptr()) % alignof(uint4) == 0 &&
+            std::uintptr_t(output.cuptr()) % alignof(uint4) == 0 &&
+            std::uintptr_t(workspace.cuptr()) % alignof(scan::Descriptor) == 0, 34523543124314);
+
+    // Reduction and propagation are fused; only the descriptors need clearing.
+    cudaStream_t stream = gpu::Context().cudaStream();
+    auto* state = static_cast<scan::Descriptor*>(workspace.cuptr());
+    CUDA_SAFE_CALL(cudaMemsetAsync(state, 0, prefix_sum_workspace_bytes(n), stream));
+    scan::inclusiveScan<<<tileCount(n), scan::threads, 0, stream>>>(input.cuptr(), output.cuptr(), n, state);
+    CUDA_CHECK_KERNEL_SYNC(stream);
+}
+
 } // namespace cuda
