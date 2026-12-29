@@ -25,9 +25,17 @@ struct ScanPolicyHub
     using MaxPolicy = ScanPolicy<THREADS, ITEMS>;
 };
 
+#if CUDART_VERSION >= 13000
+using ScanSumOp = ::cuda::std::plus<>;
 using ScanDispatch = cub::DispatchScan<const unsigned int*, unsigned int*,
-    ::cuda::std::plus<>, cub::NullType, unsigned int, unsigned int,
+    ScanSumOp, cub::NullType, unsigned int, unsigned int,
     cub::ForceInclusive::No, ScanPolicyHub<256, 24>>;
+#else
+// CUDA 12.x CUB has a different DispatchScan template and uses cub::Sum.
+using ScanSumOp = cub::Sum;
+using ScanDispatch = cub::DispatchScan<const unsigned int*, unsigned int*,
+    ScanSumOp, cub::NullType, unsigned int, unsigned int, ScanPolicyHub<256, 24>>;
+#endif
 
 __global__ void prefix_sum_02_prefix_accumulation(
     // это лишь шаблон! смело меняйте аргументы и используемые буфера! можете сделать даже больше кернелов, если это вызовет затруднения - смело спрашивайте в чате
@@ -49,10 +57,10 @@ void prefix_sum(const gpu::gpu_mem_32u &input, gpu::gpu_mem_32u &temp, gpu::gpu_
 
     size_t temp_bytes = 0;
     CUDA_SAFE_CALL(ScanDispatch::Dispatch(nullptr, temp_bytes,
-        input.cuptr(), output.cuptr(), ::cuda::std::plus<>{}, cub::NullType{}, n, stream));
+        input.cuptr(), output.cuptr(), ScanSumOp{}, cub::NullType{}, n, stream));
     rassert(temp_bytes <= temp.size(), 546237686412416, temp_bytes, temp.size());
     CUDA_SAFE_CALL(ScanDispatch::Dispatch(temp.cuptr(), temp_bytes,
-        input.cuptr(), output.cuptr(), ::cuda::std::plus<>{}, cub::NullType{}, n, stream));
+        input.cuptr(), output.cuptr(), ScanSumOp{}, cub::NullType{}, n, stream));
     CUDA_CHECK_KERNEL(stream);
 }
 
