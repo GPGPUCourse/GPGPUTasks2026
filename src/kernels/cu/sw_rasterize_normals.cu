@@ -202,16 +202,17 @@ __global__ void sw_rasterize_normals(const float *vertices, const unsigned int *
                                      uint64_t *framebuffer, ProjectionGPU projection,
                                      unsigned int nfaces, int width, int height)
 {
-    const unsigned int face_id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (face_id >= nfaces) return;
-    const uint3 face = loadFace(faces, face_id);
-    const float3 v0 = loadVertex(vertices, face.x);
-    const float3 v1 = loadVertex(vertices, face.y);
-    const float3 v2 = loadVertex(vertices, face.z);
-    // A flat normal is the same for every fragment of this triangle.
-    const uint32_t color = shadeFragment(v0, v1, v2);
-    rasterizeTriangle(project(projection, v0), project(projection, v1), project(projection, v2),
-                      width, height, color, framebuffer);
+    for (unsigned int face_id = blockIdx.x * blockDim.x + threadIdx.x;
+         face_id < nfaces; face_id += gridDim.x * blockDim.x) {
+        const uint3 face = loadFace(faces, face_id);
+        const float3 v0 = loadVertex(vertices, face.x);
+        const float3 v1 = loadVertex(vertices, face.y);
+        const float3 v2 = loadVertex(vertices, face.z);
+        // A flat normal is the same for every fragment of this triangle.
+        const uint32_t color = shadeFragment(v0, v1, v2);
+        rasterizeTriangle(project(projection, v0), project(projection, v1), project(projection, v2),
+                          width, height, color, framebuffer);
+    }
 }
 
 } // namespace
