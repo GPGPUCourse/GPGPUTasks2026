@@ -36,6 +36,11 @@ void prefix_sum_02_prefix_accumulation(const gpu::WorkSize &workSize,
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 546237686412414);
 }
+void prefix_sum(const gpu::gpu_mem_32u &input, gpu::gpu_mem_32u &temp, gpu::gpu_mem_32u &output, unsigned int n)
+{
+    // dummy implementation if CUDA_SUPPORT is disabled
+    rassert(false, 546237686412415);
+}
 } // namespace cuda
 #endif
 
