@@ -97,7 +97,8 @@ struct EdgeWalker {
 };
 
 __device__ void rasterizeScreenTriangle(ScreenVertex a, ScreenVertex b, ScreenVertex c,
-                                        int width, int height, uint32_t color, uint64_t *framebuffer)
+                                        int width, int height, uint32_t color, int lane, int step,
+                                        uint64_t *framebuffer)
 {
     int64_t area = int64_t(b.x - a.x) * (c.y - a.y) - int64_t(b.y - a.y) * (c.x - a.x);
     if (area == 0) return;
@@ -117,7 +118,7 @@ __device__ void rasterizeScreenTriangle(ScreenVertex a, ScreenVertex b, ScreenVe
         }
         // Top-left fill rule: include the left and top edges, exclude right and bottom.
         const float row_depth = fmaf(dzdy, float(y * SUBPIXEL + HALF_PIXEL - a.y), a.z);
-        for (int x = left; x < right; ++x) {
+        for (int x = left + lane; x < right; x += step) {
             const float depth = clamp01(fmaf(dzdx, float(x * SUBPIXEL + HALF_PIXEL - a.x), row_depth));
             // Nonnegative float bits sort as integers. Update depth and RGB together.
             const auto fragment = (static_cast<unsigned long long>(__float_as_uint(depth)) << 32) | color;
@@ -151,7 +152,7 @@ __device__ float4 clipIntersection(float4 a, float4 b, float da, float db)
 }
 
 __device__ void rasterizeTriangle(float4 a, float4 b, float4 c, int width, int height,
-                                  uint32_t color, uint64_t *framebuffer)
+                                  uint32_t color, int lane, int step, uint64_t *framebuffer)
 {
     unsigned clip_mask = 0;
     for (int plane = 0; plane < 6; ++plane) {
@@ -163,7 +164,7 @@ __device__ void rasterizeTriangle(float4 a, float4 b, float4 c, int width, int h
     }
     if (!clip_mask) {
         rasterizeScreenTriangle(toScreen(a, width, height), toScreen(b, width, height), toScreen(c, width, height),
-                                width, height, color, framebuffer);
+                                width, height, color, lane, step, framebuffer);
         return;
     }
 
@@ -194,8 +195,22 @@ __device__ void rasterizeTriangle(float4 a, float4 b, float4 c, int width, int h
     const ScreenVertex first = toScreen(polygon[0], width, height);
     for (int i = 2; i < size; ++i) {
         rasterizeScreenTriangle(first, toScreen(polygon[i - 1], width, height), toScreen(polygon[i], width, height),
-                                width, height, color, framebuffer);
+                                width, height, color, lane, step, framebuffer);
     }
+}
+
+__device__ bool isLargeTriangle(float4 a, float4 b, float4 c, int width, int height)
+{
+    // Avoid division by a near-zero w while classifying; such triangles are
+    // conservatively sent through the cooperative path.
+    if (a.w <= 0.0f || b.w <= 0.0f || c.w <= 0.0f) return true;
+    const ScreenVertex sa = toScreen(a, width, height);
+    const ScreenVertex sb = toScreen(b, width, height);
+    const ScreenVertex sc = toScreen(c, width, height);
+    const int64_t area = int64_t(sb.x - sa.x) * (sc.y - sa.y) -
+                         int64_t(sb.y - sa.y) * (sc.x - sa.x);
+    const int64_t magnitude = area < 0 ? -area : area;
+    return magnitude >= 8192LL * SUBPIXEL * SUBPIXEL;
 }
 
 __global__ void sw_rasterize_normals(const float *vertices, const unsigned int *faces,
@@ -203,15 +218,42 @@ __global__ void sw_rasterize_normals(const float *vertices, const unsigned int *
                                      unsigned int nfaces, int width, int height)
 {
     const unsigned int face_id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (face_id >= nfaces) return;
-    const uint3 face = loadFace(faces, face_id);
-    const float3 v0 = loadVertex(vertices, face.x);
-    const float3 v1 = loadVertex(vertices, face.y);
-    const float3 v2 = loadVertex(vertices, face.z);
-    // A flat normal is the same for every fragment of this triangle.
-    const uint32_t color = shadeFragment(v0, v1, v2);
-    rasterizeTriangle(project(projection, v0), project(projection, v1), project(projection, v2),
-                      width, height, color, framebuffer);
+    const int lane = threadIdx.x & 31;
+    const unsigned int warp_base = face_id & ~31u;
+    bool large = false;
+    if (face_id < nfaces) {
+        const uint3 face = loadFace(faces, face_id);
+        const float3 v0 = loadVertex(vertices, face.x);
+        const float3 v1 = loadVertex(vertices, face.y);
+        const float3 v2 = loadVertex(vertices, face.z);
+        const float4 a = project(projection, v0);
+        const float4 b = project(projection, v1);
+        const float4 c = project(projection, v2);
+        large = isLargeTriangle(a, b, c, width, height);
+        if (!large) {
+            const uint32_t color = shadeFragment(v0, v1, v2);
+            // Small triangles retain the original one-thread-per-triangle path.
+            rasterizeTriangle(a, b, c, width, height, color, 0, 1, framebuffer);
+        }
+    }
+
+    // A warp votes for large triangles. For each such triangle all lanes
+    // cooperate on disjoint pixels; small triangles never enter this loop.
+    unsigned int large_mask = __ballot_sync(0xffffffffu, large);
+    while (large_mask) {
+        const int slot = __ffs(large_mask) - 1;
+        const unsigned int large_face_id = warp_base + slot;
+        const uint3 face = loadFace(faces, large_face_id);
+        const float3 v0 = loadVertex(vertices, face.x);
+        const float3 v1 = loadVertex(vertices, face.y);
+        const float3 v2 = loadVertex(vertices, face.z);
+        const float4 a = project(projection, v0);
+        const float4 b = project(projection, v1);
+        const float4 c = project(projection, v2);
+        const uint32_t color = shadeFragment(v0, v1, v2);
+        rasterizeTriangle(a, b, c, width, height, color, lane, 32, framebuffer);
+        large_mask &= large_mask - 1;
+    }
 }
 
 } // namespace
