@@ -13,8 +13,33 @@ __global__ void merge_sort(
                    int  sorted_k,
                    int  n)
 {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    // TODO
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (i >= n) {
+        return;
+    }
+
+    int block_index = i / sorted_k;
+    bool is_first = (block_index % 2 == 0);
+
+    int local_index = i % sorted_k;
+    int local_element = input_data[i];
+
+    int offset = is_first ? (block_index + 1) * sorted_k : (block_index - 1) * sorted_k;
+
+    int l = -1;
+    int r = sorted_k;
+    while (l < r - 1) {
+        int m = (l + r) >> 1;
+        if (offset + m < n && input_data[offset + m] < (local_element + !is_first)) {
+            l = m;
+        } else {
+            r = m;
+        }
+    }
+
+    output_data[(block_index - !is_first) * sorted_k + local_index + r] = local_element;
+    return;
 }
 
 namespace cuda {
