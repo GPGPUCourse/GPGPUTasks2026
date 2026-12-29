@@ -15,7 +15,15 @@ __global__ void matrix_multiply_naive(
                        unsigned int h,
                        unsigned int k)
 {
-    // TODO
+    unsigned int x = blockIdx.x * blockDim.x + threadIdx.x;
+    unsigned int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x < w && y < h) {
+        float acc = 0.0f;
+        for (unsigned int ki = 0; ki < k; ++ki) {
+            acc = fmaf(a[y * k + ki], b[ki * w + x], acc);
+        }
+        c[y * w + x] = acc;
+    }
 }
 
 namespace cuda {
