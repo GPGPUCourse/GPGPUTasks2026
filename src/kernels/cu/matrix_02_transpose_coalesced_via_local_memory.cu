@@ -13,7 +13,26 @@ __global__ void matrix_transpose_coalesced_via_local_memory(
                              unsigned int w,
                              unsigned int h)
 {
-    // TODO
+    constexpr unsigned int TILE = 32;
+    __shared__ float tile[TILE][TILE + 1];
+
+    unsigned int x = blockIdx.x * TILE + threadIdx.x;
+    unsigned int y = blockIdx.y * TILE + threadIdx.y;
+    for (unsigned int i = 0; i < TILE; i += blockDim.y) {
+        unsigned int row = y + i;
+        if (x < w && row < h) {
+            tile[threadIdx.y + i][threadIdx.x] = matrix[row * w + x];
+        }
+    }
+    __syncthreads();
+
+    for (unsigned int i = 0; i < TILE; i += blockDim.y) {
+        unsigned int out_row = blockIdx.x * TILE + threadIdx.y + i;
+        unsigned int out_col = blockIdx.y * TILE + threadIdx.x;
+        if (out_row < w && out_col < h) {
+            transposed_matrix[out_row * h + out_col] = tile[threadIdx.x][threadIdx.y + i];
+        }
+    }
 }
 
 namespace cuda {
@@ -23,7 +42,8 @@ void matrix_transpose_coalesced_via_local_memory(const gpu::WorkSize &workSize,
     gpu::Context context;
     rassert(context.type() == gpu::Context::TypeCUDA, 34523543124312, context.type());
     cudaStream_t stream = context.cudaStream();
-    ::matrix_transpose_coalesced_via_local_memory<<<workSize.cuGridSize(), workSize.cuBlockSize(), 0, stream>>>(matrix.cuptr(), transposed_matrix.cuptr(), w, h);
+    dim3 grid((w + 31) / 32, (h + 31) / 32);
+    ::matrix_transpose_coalesced_via_local_memory<<<grid, workSize.cuBlockSize(), 0, stream>>>(matrix.cuptr(), transposed_matrix.cuptr(), w, h);
     CUDA_CHECK_KERNEL(stream);
 }
 } // namespace cuda
