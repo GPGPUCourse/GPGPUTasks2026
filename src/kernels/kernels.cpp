@@ -48,6 +48,16 @@ void radix_sort_04_scatter(const gpu::WorkSize &workSize, const gpu::gpu_mem_32u
     // dummy implementation if CUDA_SUPPORT is disabled
     rassert(false, 54623523412413);
 }
+size_t radix_sort_temp_storage_bytes(const gpu::gpu_mem_32u &input, const gpu::gpu_mem_32u &output, unsigned int n)
+{
+    rassert(false, 54623523412413);
+    return 0;
+}
+void radix_sort(const gpu::gpu_mem_32u &input, gpu::gpu_mem_32u &output,
+                const gpu::gpu_mem_32u &temp_storage, size_t temp_storage_bytes, unsigned int n)
+{
+    rassert(false, 54623523412413);
+}
 } // namespace cuda
 #endif
 
