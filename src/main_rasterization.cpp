@@ -5,6 +5,9 @@
 #include <libimages/debug_io.h>
 #include <libgpu/vulkan/engine.h>
 #include <libgpu/vulkan/vulkan_api_headers.h>
+#ifdef CUDA_SUPPORT
+#include <libgpu/cuda/utils.h>
+#endif
 
 #include "kernels/defines.h"
 #include "kernels/kernels.h"
@@ -267,7 +270,17 @@ void run(int argc, char** argv)
             std::vector<double> render_times;
             for (int iter = 0; iter < niters; ++iter) {
                 timer cleaning_framebuffers_t;
-                framebuffer_normals_gpu.fill(no_fragment);
+#ifdef CUDA_SUPPORT
+                if (sw_context.type() == gpu::Context::TypeCUDA) {
+                    // The empty key is all ones. Avoid constructing and uploading a full CPU image each frame.
+                    auto stream = sw_context.cudaStream();
+                    CUDA_SAFE_CALL(cudaMemsetAsync(framebuffer_normals_gpu.cuptr(), 0xff, npixels * sizeof(no_fragment), stream));
+                    CUDA_SAFE_CALL(cudaStreamSynchronize(stream));
+                } else
+#endif
+                {
+                    framebuffer_normals_gpu.fill(no_fragment);
+                }
                 cleaning_framebuffers_time += cleaning_framebuffers_t.elapsed();
 
                 if (sw_context.type() == gpu::Context::TypeOpenCL) {
